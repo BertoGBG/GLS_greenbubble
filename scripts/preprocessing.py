@@ -9,6 +9,8 @@ This module contains two groups of functions:
   all CSV inputs for a given energy-price year (electricity prices, CO₂
   emission intensities, natural gas prices, district-heating demand, and
   renewable capacity factors).
+* :func:`build_dh_profile` — builds the (year-agnostic) district-heating
+  demand profile from DMI temperature data.
 
 **Network input assembly** (called by :mod:`scripts.snakemake_prepare_inputs`)
 
@@ -23,8 +25,12 @@ project coordinates in ``config.yaml`` (see
 :func:`scripts.parameters.input_data_folder`).
 
 .. note::
-   Leap-year days (Feb 29) are dropped to keep all years on the same
-   8 760-hour snapshot index.
+   Every series is stored at its **native resolution** (hourly, half-hourly,
+   15-min, daily, monthly, or a mix of these) on a unique, tz-aware **UTC**
+   index.  Nothing is resampled while downloading.  The simulation resolution
+   is chosen at load time: :func:`load_input_data` brings each series to the
+   model time step with :func:`to_resolution` and then drops Feb 29 (local
+   date), so every year ends up on the same 8 760-day snapshot index.
 """
 
 import pandas as pd
@@ -49,6 +55,173 @@ from scripts.config import (En_price_year,
 # Year-agnostic seasonal demand profiles live here (not in Inputs_{year}/).
 _COMMON_DIR = Path("data/common")
 _DEFAULT_PROFILE_PATH = _COMMON_DIR / "NG_demand_DK_profile.csv"
+_DH_PROFILE_PATH = _COMMON_DIR / "DH_external_demand_input.csv"
+
+# Time zone of the Danish source data (gas days, month starts).
+_DK_TZ = "Europe/Copenhagen"
+
+
+# ------ NATIVE-RESOLUTION STORAGE AND RESOLUTION HELPERS ----
+
+def to_resolution(obj, start_utc, end_utc, step_minutes):
+    """Bring a native-resolution Series/DataFrame to the model time step.
+
+    Always goes through a 15-min pivot: the data is step-held (forward-filled)
+    onto a 15-min grid and, for coarser model steps, averaged per bin.  This
+    handles any native resolution (15 min, 30 min, 1 h, daily, monthly) and
+    mixed-resolution files (e.g. hourly + 15-min prices in 2025) the same way.
+
+    Parameters
+    ----------
+    obj : pandas.Series or pandas.DataFrame
+        Unique, tz-aware (UTC) DatetimeIndex.  Values must be rates, prices or
+        factors (MW, EUR/MWh, t/MWh, capacity factor), i.e. quantities that are
+        *averaged* when coarsened.  Timestamps are interval starts.
+    start_utc, end_utc : pandas.Timestamp
+        tz-aware UTC model period ``[start, end)``.
+    step_minutes : int
+        Model time step in minutes; must be a multiple of 15.
+
+    Returns
+    -------
+    pandas.Series or pandas.DataFrame
+        Indexed by the UTC time-step starts of the model period.
+    """
+    if step_minutes % 15:
+        raise ValueError(f"Model step must be a multiple of 15 min (got {step_minutes}).")
+    obj = obj.sort_index()
+    pivot = pd.date_range(start_utc, end_utc, freq="15min", inclusive="left")
+    fine = obj.reindex(pivot, method="ffill")
+    if step_minutes > 15:
+        # origin=start_utc: bins start at the period start, not at UTC midnight
+        fine = fine.resample(f"{step_minutes}min", origin=start_utc).mean()
+    # data that starts after start_utc leaves leading NaNs: hold the first value
+    return fine.ffill().bfill()
+
+
+def _local_tz() -> str:
+    """Time zone of the model site: local days (Feb 29) and snapshot labels."""
+    return tf.timezone_at(lat=latitude, lng=longitude) or _DK_TZ
+
+
+def _step_of(snapshots) -> pd.Timedelta:
+    """Time step of a snapshot index (difference between the first two labels)."""
+    idx = pd.DatetimeIndex(snapshots)
+    if len(idx) < 2:
+        raise ValueError("At least two snapshots are needed to infer the time step.")
+    return idx[1] - idx[0]
+
+
+def _model_window(snapshots, tz):
+    """UTC period ``[start, end)`` covered by tz-naive local-time snapshots."""
+    idx = pd.DatetimeIndex(snapshots)
+    if idx.tz is not None:
+        idx = idx.tz_convert(tz).tz_localize(None)
+    step = idx[1] - idx[0]
+    start_utc = idx[0].tz_localize(tz).tz_convert("UTC")
+    end_utc = (idx[-1] + step).tz_localize(tz).tz_convert("UTC")
+    return start_utc, end_utc
+
+
+def _local_to_utc(values, tz=_DK_TZ) -> pd.DatetimeIndex:
+    """Local dates/timestamps -> tz-aware UTC DatetimeIndex."""
+    idx = pd.DatetimeIndex(pd.to_datetime(values))
+    if idx.tz is not None:
+        idx = idx.tz_localize(None)
+    return idx.tz_localize(tz).tz_convert("UTC")
+
+
+def _write_native(df: pd.DataFrame, path) -> None:
+    """Write a native-resolution frame as CSV with a unique tz-aware UTC index."""
+    idx = pd.DatetimeIndex(df.index)
+    if idx.tz is None:
+        raise ValueError(f"Refusing to write {path}: index must be tz-aware (UTC).")
+    df = df.copy()
+    df.index = idx.tz_convert("UTC")
+    df = df[~df.index.duplicated(keep="first")].sort_index()
+    df.index.name = None
+    df.to_csv(path, sep=';')
+
+
+def _read_native_csv(path) -> pd.DataFrame:
+    """Read a CSV written by :func:`_write_native` (UTC index)."""
+    df = pd.read_csv(path, sep=';', index_col=0)
+    raw = df.index.astype(str)
+    if not raw.str.contains(r"(?:Z|[+-]\d{2}:?\d{2})$").all():
+        raise ValueError(
+            f"{path} has tz-naive timestamps (old hourly format). "
+            "Delete it and re-run the preprocessing to regenerate it at native resolution."
+        )
+    df.index = pd.to_datetime(raw, utc=True)
+    return df[~df.index.duplicated(keep="first")].sort_index()
+
+
+def _drop_local_feb_29(obj, tz):
+    """Drop Feb 29 (local date) from a tz-aware series/frame."""
+    local = obj.index.tz_convert(tz)
+    return obj[~((local.month == 2) & (local.day == 29))]
+
+
+def _model_window(snapshots, tz, data_year=None):
+    """UTC period [start, end) covered by tz-naive local-time snapshots.
+    If data_year is given, the window is shifted to that calendar year."""
+    idx = pd.DatetimeIndex(snapshots)
+    if idx.tz is not None:
+        idx = idx.tz_convert(tz).tz_localize(None)
+    step = idx[1] - idx[0]
+    first, end = idx[0], idx[-1] + step
+    if data_year is not None:
+        shift = pd.DateOffset(years=int(data_year) - first.year)
+        first, end = first + shift, end + shift
+    start_utc = first.tz_localize(tz).tz_convert("UTC")
+    end_utc = end.tz_localize(tz).tz_convert("UTC")
+    return start_utc, end_utc
+
+
+def _file_local_year(df, tz) -> int:
+    """Local calendar year a native-resolution file belongs to."""
+    return df.index[len(df) // 2].tz_convert(tz).year
+
+
+def _load_native(path, snapshots, year_agnostic: bool = False):
+    """Read one native-resolution CSV and return it on the model snapshots.
+
+    Steps: read -> :func:`to_resolution` over the model year -> drop Feb 29 ->
+    relabel with the model snapshot index (by position).
+
+    Parameters
+    ----------
+    path : str or Path
+    snapshots : pandas.DatetimeIndex
+        Model snapshots (tz-naive local labels); the step is read from them.
+    year_agnostic : bool
+        ``True`` for profiles that are not tied to the model year (DH, built
+        from 2019 weather): the file's own first 365 days are used as the period.
+    """
+    tz = _local_tz()
+    df = _read_native_csv(path)
+    step_min = int(_step_of(snapshots) / pd.Timedelta(minutes=1))
+    if year_agnostic:
+        start_utc = df.index[0]
+        end_utc = start_utc + pd.Timedelta(days=365)
+    # else:
+    #     start_utc, end_utc = _model_window(snapshots, tz)
+    else:
+        start_utc, end_utc = _model_window(snapshots, tz)
+        # the model window does not overlap the file (e.g. stochastic scenario
+        # 2024 on 2023 labels): use the file's own year, relabel by position below
+        if end_utc <= df.index[0] or start_utc > df.index[-1]:
+            data_year = _file_local_year(df, tz)
+            print(f"[load] {Path(path).name}: model window outside file; "
+                  f"using data year {data_year} (relabelled to snapshots)")
+            start_utc, end_utc = _model_window(snapshots, tz, data_year)
+    out = _drop_local_feb_29(to_resolution(df, start_utc, end_utc, step_min), tz)
+    if len(out) != len(snapshots):
+        raise ValueError(
+            f"{path}: {len(out)} rows at {step_min}-min resolution, expected "
+            f"{len(snapshots)} snapshots (check the snapshot index and the data window)."
+        )
+    return out.set_axis(snapshots)
 
 
 # ------ INPUTS PRE-PROCESSING ----
@@ -97,7 +270,7 @@ def _load_profile_ts(
     path: "str | None",
     snapshots: "pd.DatetimeIndex | None" = None,
 ) -> "pd.Series":
-    """Load a seasonal demand profile CSV and return an hourly Series.
+    """Load a seasonal demand profile CSV and return it on the snapshot index.
 
     Parameters
     ----------
@@ -106,14 +279,18 @@ def _load_profile_ts(
         sub-daily) and one numeric column.  ``None`` falls back to the
         built-in NG DK profile at ``data/common/NG_demand_DK_profile.csv``.
     snapshots : pd.DatetimeIndex, optional
-        Optimization snapshot index.  When provided the profile's year is
-        remapped to the optimization year so that year-agnostic profiles
-        (e.g. from a different historical year) align correctly.
+        Optimization snapshot index.  The profile's year is remapped to the
+        optimization year so that year-agnostic profiles (e.g. from a different
+        historical year) align correctly, each daily value is held for every
+        step of its day, and it is divided by the number of steps per day
+        (daily MWh -> MWh per step).  When omitted the profile is returned at
+        its native (daily) resolution.
 
     Returns
     -------
     pd.Series
-        Hourly values (daily originals divided by 24).  Index is tz-naive.
+        Values on *snapshots* (or at native resolution if *snapshots* is None).
+        Index is tz-naive.
     """
     src = Path(path) if path else _DEFAULT_PROFILE_PATH
     if not src.exists():
@@ -128,21 +305,17 @@ def _load_profile_ts(
     if _idx.tz is not None:
         _idx = _idx.tz_convert("UTC").tz_localize(None)
     _s.index = _idx
-    _hi = pd.date_range(
-        _s.index.min(),
-        _s.index.max() + pd.Timedelta(days=1),
-        freq="h",
-        inclusive="left",
-    )
-    result = _s.reindex(_hi, method="ffill") / 24.0
 
-    if snapshots is not None:
-        opt_year = pd.DatetimeIndex(snapshots).year[0]
-        profile_year = result.index.year[0]
-        if profile_year != opt_year:
-            result.index = result.index.map(lambda t: t.replace(year=opt_year))
+    if snapshots is None:
+        return _s
 
-    return result
+    snaps = pd.DatetimeIndex(snapshots)
+    opt_year = snaps.year[0]
+    if _s.index.year[0] != opt_year:
+        _s.index = _s.index.map(lambda t: t.replace(year=opt_year))
+
+    steps_per_day = pd.Timedelta(days=1) / _step_of(snaps)
+    return _s.reindex(snaps, method="ffill").bfill() / 24.0   # daily MWh -> MW
 
 
 def build_product_demand_ts(
@@ -155,7 +328,7 @@ def build_product_demand_ts(
     store_buffer: float = 0.0,
     col_name: str = "demand MWh",
 ) -> "tuple[pandas.DataFrame, float | None]":
-    """Build an hourly demand time series and the delivery-store ``e_nom_max``.
+    """Build a demand time series (at the snapshot resolution) and the delivery-store ``e_nom_max``.
 
     Parameters
     ----------
@@ -164,13 +337,14 @@ def build_product_demand_ts(
     mode : str
         ::
 
-            "flat"         — constant MW every hour.
+            "flat"         — constant demand in every step.
             "profile"      — continuous TS scaled to annual_demand via profile_ts.
             "bins_flat"    — zero except at n_bins endpoints; equal delivery per bin.
             "bins_profile" — zero except at endpoints; delivery ∝ profile_ts integral
                              within each bin.
     snapshots : pandas.DatetimeIndex
-        Network snapshot index (typically 8 760 hourly steps).
+        Network snapshot index (8 760 steps per hour of resolution, e.g.
+        8 760 hourly or 35 040 15-min steps).
     profile_ts : pandas.Series, optional
         Reference time series for ``"profile"`` and ``"bins_profile"`` modes.
         Must cover the same period as *snapshots* (reindexed + forward-filled).
@@ -189,11 +363,13 @@ def build_product_demand_ts(
     Returns
     -------
     demand_df : pandas.DataFrame
-        Single-column DataFrame indexed by *snapshots*.
+        Single-column DataFrame indexed by *snapshots*.  Values are energy per
+        snapshot (``annual_demand`` summed over the period).
     e_nom_max : float or None
         Delivery-store ``e_nom_max``.  ``None`` → no store (rigid demand).
     """
     n_snap = len(snapshots)
+    step_hours = _step_of(snapshots) / pd.Timedelta(hours=1) #fix weighting
 
     if annual_demand <= 0:
         return pd.DataFrame({col_name: 0.0}, index=snapshots), None
@@ -202,7 +378,7 @@ def build_product_demand_ts(
     if mode == "flat":
         ts = pd.Series(annual_demand / n_snap, index=snapshots)
         e_nom_max = flexibility_fraction * annual_demand if flexibility_fraction > 0 else None
-        return ts.to_frame(col_name), e_nom_max
+        return (ts / step_hours).to_frame(col_name), e_nom_max
 
     if mode == "profile":
         if profile_ts is None:
@@ -213,7 +389,7 @@ def build_product_demand_ts(
             raise ValueError("profile_ts sums to zero — cannot scale to annual_demand")
         ts = prof / total * annual_demand
         e_nom_max = flexibility_fraction * annual_demand if flexibility_fraction > 0 else None
-        return ts.to_frame(col_name), e_nom_max
+        return (ts / step_hours).to_frame(col_name), e_nom_max
 
     # ── Bin modes ─────────────────────────────────────────────────────────────
     if mode not in ("bins_flat", "bins_profile"):
@@ -257,11 +433,11 @@ def build_product_demand_ts(
         max_bin = max(bin_deliveries) if bin_deliveries else annual_demand
         e_nom_max = max_bin * (1.0 + store_buffer)
 
-    return ts.to_frame(col_name), e_nom_max
+    return (ts / step_hours).to_frame(col_name), e_nom_max
 
 
 def build_demands_TS(targets_dict: dict) -> dict:
-    """Build hourly demand time series for bioCH₄, H₂ and methanol.
+    """Build demand time series for bioCH₄, H₂ and methanol.
 
     Demand shape (flat, profile, or periodic bins) and delivery-store sizing are
     controlled by ``targets_dict`` keys set in ``config.yaml``.  No intermediate
@@ -353,22 +529,21 @@ def build_demands_TS(targets_dict: dict) -> dict:
 
 
 def load_input_data():
-    """Load csv files and prepare Input Data to GL network"""
+    """Load the native-resolution CSVs and bring them to the model resolution.
 
+    The model time step is read from ``p.hours_in_period``.  Each file goes
+    through :func:`_load_native` (``to_resolution`` -> drop Feb 29 -> relabel).
+    """
+
+    hours = p.hours_in_period
     GL_inputs = pd.read_excel(p.GL_input_file, sheet_name='Overview_2', index_col=0)
     GL_eff = GL_inputs_to_eff(GL_inputs)
-    Elspotprices = pd.read_csv(p.El_price_input_file, sep=';', index_col=0)  # currency/MWh
-    Elspotprices = Elspotprices.set_axis(p.hours_in_period)
-    CO2_emiss_El = pd.read_csv(p.CO2emis_input_file, sep=';', index_col=0)  # kg/MWh CO2
-    CO2_emiss_El = CO2_emiss_El.set_axis(p.hours_in_period)
-    CF_wind = pd.read_csv(p.CF_wind_input_file, sep=';', index_col=0)  # MWh/h y
-    CF_wind = CF_wind.set_axis(p.hours_in_period)
-    CF_solar = pd.read_csv(p.CF_solar_input_file, sep=';', index_col=0)  # MWh/h y
-    CF_solar = CF_solar.set_axis(p.hours_in_period)
-    NG_price_year = pd.read_csv(p.NG_price_year_input_file, sep=';', index_col=0)  # MWh/h y
-    NG_price_year = NG_price_year.set_axis(p.hours_in_period)
-    DH_external_demand = pd.read_csv(p.DH_external_demand_input_file, sep=';', index_col=0)  # currency/MWh
-    DH_external_demand = DH_external_demand.set_axis(p.hours_in_period)
+    Elspotprices = _load_native(p.El_price_input_file, hours)  # currency/MWh
+    CO2_emiss_El = _load_native(p.CO2emis_input_file, hours)  # t/MWh CO2
+    CF_wind = _load_native(p.CF_wind_input_file, hours)  # MWh/h y
+    CF_solar = _load_native(p.CF_solar_input_file, hours)  # MWh/h y
+    NG_price_year = _load_native(p.NG_price_year_input_file, hours)  # EUR/MWh
+    DH_external_demand = _load_native(p.DH_external_demand_input_file, hours, year_agnostic=True)  # MW
 
     return GL_inputs, GL_eff, Elspotprices, CO2_emiss_El, CF_wind, CF_solar, NG_price_year, DH_external_demand
 
@@ -379,6 +554,7 @@ def load_input_data():
 
 def remove_feb_29(df):
     # Function to remove February 29 if it's a leap year, works on df and series
+    # (tz-naive local dates only; tz-aware data is handled by _drop_local_feb_29)
     # Check if the year is a leap year
     if any((df.index.month == 2) & (df.index.day == 29)):
         # Remove rows where the date is February 29
@@ -436,50 +612,43 @@ def download_dk_day_ahead_prices(
     end_date,
     price_area="DK1",
     timeout=60,
-    resolution="1h",   # "native" or "1h"
-    how="mean",            # for 1h: "mean" (default) or "last"
 ):
     """
-    Downloads day-ahead prices across the dataset switch:
-    - Elspotprices up to 2025-09-30
-    - DayAheadPrices from 2025-10-01 onwards
+    Downloads day-ahead prices across the dataset switch, at NATIVE resolution:
+    - Elspotprices   (hourly)  up to 2025-09-30
+    - DayAheadPrices (15-min)  from 2025-10-01
 
-    Returns a single normalized DF with:
-      TimeUTC, TimeDK, PriceArea, SpotPriceEUR, SpotPriceDKK
+    No resampling is done: a year spanning the switch (2025) simply contains
+    hourly rows followed by 15-min rows; :func:`to_resolution` handles that when
+    the data is loaded.
 
-    If resolution="1h", resamples everything to hourly in UTC (DST-safe).
+    Returns a DF with TimeUTC (tz-aware UTC), PriceArea, SpotPriceEUR,
+    SpotPriceDKK, sorted by TimeUTC.  (Sorting is on UTC: local time labels
+    repeat during the autumn DST change.)
     """
     cutoff = "2025-10-01T00:00"
+    cols = ["TimeUTC", "PriceArea", "SpotPriceEUR", "SpotPriceDKK"]
     dfs = []
 
     # part A: old dataset (hourly)
     if start_date < cutoff:
-        end_a = min(end_date, cutoff)
         df_a = download_energidata(
             dataset_name="Elspotprices",
             start_date=start_date,
-            end_date=end_a,
-            sort_val="HourDK asc",
+            end_date=min(end_date, cutoff),
+            sort_val="HourUTC asc",
             price_area=price_area,
             limit=0,
             timeout=timeout,
         )
         if not df_a.empty:
-            df_a = df_a.rename(columns={
-                "HourUTC": "TimeUTC",
-                "HourDK": "TimeDK",
-                "SpotPriceEUR": "SpotPriceEUR",
-                "SpotPriceDKK": "SpotPriceDKK",
-            })
-            df_a = df_a[["TimeUTC", "TimeDK", "PriceArea", "SpotPriceEUR", "SpotPriceDKK"]]
-            dfs.append(df_a)
+            dfs.append(df_a.rename(columns={"HourUTC": "TimeUTC"})[cols])
 
     # part B: new dataset (15-min from Oct 2025)
     if end_date > cutoff:
-        start_b = max(start_date, cutoff)
         df_b = download_energidata(
             dataset_name="DayAheadPrices",
-            start_date=start_b,
+            start_date=max(start_date, cutoff),
             end_date=end_date,
             sort_val="TimeUTC asc",
             price_area=price_area,
@@ -487,55 +656,19 @@ def download_dk_day_ahead_prices(
             timeout=timeout,
         )
         if not df_b.empty:
-            df_b = df_b.rename(columns={
+            dfs.append(df_b.rename(columns={
                 "DayAheadPriceEUR": "SpotPriceEUR",
                 "DayAheadPriceDKK": "SpotPriceDKK",
-            })
-            df_b = df_b[["TimeUTC", "TimeDK", "PriceArea", "SpotPriceEUR", "SpotPriceDKK"]]
-            dfs.append(df_b)
+            })[cols])
 
-    out = pd.concat(dfs, ignore_index=True) if dfs else pd.DataFrame()
-    if out.empty:
-        return out
+    if not dfs:
+        return pd.DataFrame()
 
-    # ---- Normalize datetimes ----
-    # Parse to datetime; keep "naive" timestamps as provided by API
-    out["TimeUTC"] = pd.to_datetime(out["TimeUTC"])
-    out["TimeDK"]  = pd.to_datetime(out["TimeDK"])
-
-    # ---- Optional: resample to hourly ----
-    if resolution.lower() in ("1h", "hour", "hourly"):
-        out = out.sort_values(["PriceArea", "TimeUTC"]).set_index("TimeUTC")
-
-        if how == "last":
-            agg = "last"
-        else:
-            agg = "mean"  # default
-
-        # Resample per area
-        resampled = (
-            out.groupby("PriceArea")[["SpotPriceEUR", "SpotPriceDKK"]]
-               .resample("1h")
-               .agg(agg)
-               .reset_index()
-        )
-
-        # Recreate TimeDK from TimeUTC in a DST-safe way:
-        # interpret TimeUTC as UTC, convert to Europe/Copenhagen, then drop tz.
-        resampled["TimeDK"] = (
-            resampled["TimeUTC"]
-            .dt.tz_localize("UTC")
-            .dt.tz_convert("Europe/Copenhagen")
-            .dt.tz_localize(None)
-        )
-
-        # Keep column order
-        out = resampled[["TimeUTC", "TimeDK", "PriceArea", "SpotPriceEUR", "SpotPriceDKK"]]
-
-    else:
-        out = out[["TimeUTC", "TimeDK", "PriceArea", "SpotPriceEUR", "SpotPriceDKK"]].sort_values(["PriceArea", "TimeUTC"])
-
-    return out
+    out = pd.concat(dfs, ignore_index=True)
+    out["TimeUTC"] = pd.to_datetime(out["TimeUTC"], utc=True)
+    return (out.drop_duplicates("TimeUTC", keep="last")
+               .sort_values("TimeUTC")
+               .reset_index(drop=True))
 
 
 def download_ecb_exchange_rate(currency, start_date, end_date, timeout=60):
@@ -556,18 +689,17 @@ def download_gb_day_ahead_prices(year, tz="Europe/London", timeout=60):
 
     Source: Elexon BMRS Market Index Data (MID, provider APXMIDP), free and
     without API key. ENTSO-E stopped publishing GB prices after 2020. MID is
-    half-hourly and in GBP; it is averaged to hourly and converted to EUR with
-    the daily ECB GBP/EUR rate of the local day.
+    half-hourly and in GBP; it is kept half-hourly (native) and converted to
+    EUR with the daily ECB GBP/EUR rate of the local day.
 
     The window is local 1 January 00:00 to local 1 January 00:00 of the next
-    year, so the first and last hours of the local year are included.
+    year, so the first and last periods of the local year are included.
 
     Returns
     -------
     pandas.DataFrame
-        Column ``SpotPrice`` (EUR/MWh), indexed by tz-naive local time. DST
-        shows only in the labels (one hour skipped in spring, repeated in
-        autumn), as for :func:`download_dk_day_ahead_prices`.
+        Column ``SpotPrice`` (EUR/MWh), half-hourly, indexed by tz-aware UTC
+        period starts.
     """
     start_utc = pd.Timestamp(f"{year}-01-01", tz=tz).tz_convert("UTC")
     end_utc = pd.Timestamp(f"{year + 1}-01-01", tz=tz).tz_convert("UTC")
@@ -587,27 +719,24 @@ def download_gb_day_ahead_prices(year, tz="Europe/London", timeout=60):
     mid.loc[mid["volume"] <= 0, "price"] = np.nan  # no trades -> no price
     price_gbp = mid.set_index("startTime")["price"].sort_index()
 
-    # hourly mean on a continuous UTC axis over the local year
-    hours_utc = pd.date_range(start_utc, end_utc, freq="1h", inclusive="left")
-    price_gbp = price_gbp.resample("1h").mean().reindex(hours_utc)
+    # native half-hourly periods of the local year (continuous UTC axis)
+    periods = pd.date_range(start_utc, end_utc, freq="30min", inclusive="left")
+    price_gbp = price_gbp.reindex(periods)
     n_missing = int(price_gbp.isna().sum())
     if n_missing > 0.05 * len(price_gbp):
-        raise RuntimeError(f"Elexon MID {year}: {n_missing} of {len(price_gbp)} hours missing.")
+        raise RuntimeError(f"Elexon MID {year}: {n_missing} of {len(price_gbp)} half-hours missing.")
     if n_missing:
-        print(f"[preprocess] Elexon MID {year}: interpolating {n_missing} missing hours.")
+        print(f"[preprocess] Elexon MID {year}: interpolating {n_missing} missing half-hours.")
         price_gbp = price_gbp.interpolate("time").ffill().bfill()
 
     # GBP -> EUR with the ECB rate of the local day (weekends/holidays: last rate)
-    local = hours_utc.tz_convert(tz)
+    local = periods.tz_convert(tz)
     rate = download_ecb_exchange_rate("GBP", f"{year - 1}-12-01", f"{year}-12-31", timeout=timeout)
     days = pd.date_range(rate.index.min(), local[-1].tz_localize(None).normalize(), freq="D")
     rate = rate.reindex(days).ffill()
     gbp_per_eur = rate.reindex(local.tz_localize(None).normalize()).to_numpy()
 
-    out = pd.DataFrame({"SpotPrice": price_gbp.to_numpy() / gbp_per_eur},
-                       index=local.tz_localize(None))
-    out.index.name = None
-    return out
+    return pd.DataFrame({"SpotPrice": price_gbp.to_numpy() / gbp_per_eur}, index=periods)
 
 
 def download_gb_co2_intensity(year, tz="Europe/London", timeout=60):
@@ -616,15 +745,15 @@ def download_gb_co2_intensity(year, tz="Europe/London", timeout=60):
     Source: NESO Carbon Intensity API (national, Great Britain), free and
     without API key, available from 2018. Values are half-hourly in gCO2/kWh;
     the ``actual`` value is used, the ``forecast`` where ``actual`` is missing.
-    Half-hours are averaged to hourly.
+    Kept half-hourly (native).
 
-    The window and the index convention are the same as for
-    :func:`download_gb_day_ahead_prices`.
+    The window is the same as for :func:`download_gb_day_ahead_prices`.
 
     Returns
     -------
     pandas.DataFrame
-        Column ``CO2PerMWh`` (t/MWh), indexed by tz-naive local time.
+        Column ``CO2PerMWh`` (t/MWh), half-hourly, indexed by tz-aware UTC
+        period starts.
     """
     start_utc = pd.Timestamp(f"{year}-01-01", tz=tz).tz_convert("UTC")
     end_utc = pd.Timestamp(f"{year + 1}-01-01", tz=tz).tz_convert("UTC")
@@ -643,20 +772,18 @@ def download_gb_co2_intensity(year, tz="Europe/London", timeout=60):
     ci = pd.DataFrame(rows, columns=["from", "gCO2_kWh"]).drop_duplicates("from")
     ci = ci.set_index(pd.to_datetime(ci["from"], utc=True))["gCO2_kWh"].astype(float).sort_index()
 
-    # hourly mean on a continuous UTC axis over the local year
-    hours_utc = pd.date_range(start_utc, end_utc, freq="1h", inclusive="left")
-    ci = ci.resample("1h").mean().reindex(hours_utc)
+    # native half-hourly periods of the local year (continuous UTC axis)
+    periods = pd.date_range(start_utc, end_utc, freq="30min", inclusive="left")
+    ci = ci.reindex(periods)
     n_missing = int(ci.isna().sum())
     if n_missing > 0.05 * len(ci):
-        raise RuntimeError(f"Carbon Intensity API {year}: {n_missing} of {len(ci)} hours missing.")
+        raise RuntimeError(f"Carbon Intensity API {year}: {n_missing} of {len(ci)} half-hours missing.")
     if n_missing:
-        print(f"[preprocess] Carbon Intensity API {year}: interpolating {n_missing} missing hours.")
+        print(f"[preprocess] Carbon Intensity API {year}: interpolating {n_missing} missing half-hours.")
         ci = ci.interpolate("time").ffill().bfill()
 
-    out = pd.DataFrame({"CO2PerMWh": ci.to_numpy() / 1000.0},  # g/kWh -> t/MWh
-                       index=hours_utc.tz_convert(tz).tz_localize(None))
-    out.index.name = None
-    return out
+    return pd.DataFrame({"CO2PerMWh": ci.to_numpy() / 1000.0},  # g/kWh -> t/MWh
+                        index=periods)
 
 
 
@@ -916,7 +1043,76 @@ def retrive_entsoe_el_demand(API_KEY, start_day, end_day, country_code):
     return ts
 
 
-def pre_processing_energy_data(year: int = None, dh_peak_capacity: float = None) -> None:
+def build_dh_profile(dh_peak_capacity: float = None, path=None):
+    """Build the district-heating demand profile from DMI temperature data.
+
+    The profile is derived from fixed 2019 Skive weather data, so it is
+    year-agnostic and lives in ``data/common/``.  It is stored hourly (the
+    native resolution of the DMI data) on wall clocked index; :func:`load_input_data`
+    brings it to the model resolution.  Skipped if the file already exists, to
+    avoid re-reading the local DMI files on non-EU (e.g. California) machines
+    where ``p.DH_data_folder`` may be absent.
+
+    Parameters
+    ----------
+    dh_peak_capacity : float, optional
+        Reference peak DH demand (MW).  Defaults to ``p.DH_Skive_Capacity``.
+    path : str or Path, optional
+        Output file; defaults to ``data/common/DH_external_demand_input.csv``.
+
+    Returns
+    -------
+    pathlib.Path
+        Location of the DH profile CSV.
+
+    Notes
+    -----
+    The ``"DH demand MWh"`` column is a power in MW (capacity factor x peak
+    capacity), so its value does not depend on the model time step.
+    """
+    path = Path(path) if path else _DH_PROFILE_PATH
+    if path.exists():
+        print(f"[preprocess] Skipping DH demand — {path} already exists.")
+        return path
+
+    # https://www.dmi.dk/friedata/observationer/
+    data_folder = p.DH_data_folder
+    name_files = os.listdir(data_folder)
+    DH_Skive = pd.DataFrame()
+
+    for name in name_files:
+        df_temp_2 = pd.read_csv(os.path.join(data_folder, name), sep=';', usecols=['DateTime', 'Middeltemperatur'])
+        DH_Skive = pd.concat([DH_Skive, df_temp_2])
+
+    DH_Skive = DH_Skive.drop_duplicates(subset='DateTime', keep='first')
+    DH_Skive = DH_Skive.sort_values(by=['DateTime'], ascending=True)
+    DH_Skive['DateTime'] = pd.to_datetime(DH_Skive['DateTime'])
+    DH_Skive['DateTime'] = pd.to_datetime(DH_Skive['DateTime'].dt.strftime("%Y-%m-%d %H:%M:%S+00:00"))
+    hours_in_2019 = pd.date_range('2019-01-01T00:00' + 'Z', '2020-01-01T00:00' + 'Z', freq='h')
+    hours_in_2019 = hours_in_2019.drop(hours_in_2019[-1])
+    DH_Skive = DH_Skive.set_index("DateTime").reindex(hours_in_2019)
+
+    DH_max_capacity = dh_peak_capacity if dh_peak_capacity is not None else p.DH_Skive_Capacity  # MW
+    # source: https://ens.dk/sites/ens.dk/files/Statistik/denmarks_heat_supply_2020_eng.pdf
+    DH_Tamb_min = p.DH_Tamb_min  # minimum outdoor temp --> maximum Capacity Factor
+    DH_Tamb_max = p.DH_Tamb_max  # maximum outdoor temp--> capacity Factor = 0
+    CF_DH = (DH_Tamb_max - DH_Skive['Middeltemperatur'].values) / (DH_Tamb_max - DH_Tamb_min)
+    CF_DH[CF_DH < 0] = 0
+    DH_Skive['Capacity Factor DH'] = CF_DH
+    # adjust for base load in summer months due to sanitary water
+    # assumption: mean heat load in January/July = 6 (from Aarhus data).
+    DH_CFmean_Jan = np.mean(DH_Skive.loc['2019-01', 'Capacity Factor DH'])
+    DH_CFbase_load = DH_CFmean_Jan / 4
+    DH_Skive['Capacity Factor DH'] = DH_Skive['Capacity Factor DH'] + DH_CFbase_load
+    DH_Skive['DH demand MWh'] = DH_Skive['Capacity Factor DH'] * DH_max_capacity
+    DH_Skive = DH_Skive.interpolate(method='linear')
+
+    _COMMON_DIR.mkdir(parents=True, exist_ok=True)
+    _write_native(DH_Skive, path)  # MW, hourly, UTC index
+    return path
+
+
+def preprocess_energy_data(year: int = None, dh_peak_capacity: float = None) -> None:
     """Download and preprocess all energy-market inputs for one price year.
 
     Fetches data from the Energi Data Service API (electricity spot prices,
@@ -931,9 +1127,10 @@ def pre_processing_energy_data(year: int = None, dh_peak_capacity: float = None)
     ``NotImplementedError`` unless the CSV is provided by hand.
     All series cover the local calendar year of the bidding zone.
 
-    A ``"HourDK"`` sorted, leap-year-stripped hourly index is enforced on all
-    outputs so they align with the model snapshot index from
-    :func:`scripts.helpers.build_snapshots`.
+    Every series is stored at its native resolution on a unique, tz-aware UTC
+    index (including Feb 29 in leap years).  Nothing is resampled here;
+    :func:`load_input_data` brings the series to the model resolution and drops
+    Feb 29.
 
     Parameters
     ----------
@@ -955,42 +1152,33 @@ def pre_processing_energy_data(year: int = None, dh_peak_capacity: float = None)
     ------
     requests.HTTPError
         If an API request fails after retries.
-    RuntimeError
-        If the downloaded time series cannot be aligned to the expected
-        8 760-hour snapshot index.
 
     Notes
     -----
     * DK electricity prices are downloaded in DKK and converted to EUR
       using ``EUR_to_DKK`` from ``config.yaml``.
-    * Leap days (Feb 29) are dropped to maintain a uniform 8 760-hour year.
     * Some CSV outputs are not used by every network configuration but are
       always written to avoid downstream ``FileNotFoundError`` exceptions.
     """
     # --- Year-specific setup (supports multi-year stochastic preprocessing) ---
-    from scripts.helpers import build_snapshots, is_eu_or_us
     _year = int(year) if year is not None else En_price_year
-    hours_in_period, _, _ = build_snapshots(_year)
     _zone = p.market_zone(_year)  # can change between years (e.g. Italy 2021)
     _folder = p.input_data_folder(_year, _zone)
     os.makedirs(_folder, exist_ok=True)
     El_price_input_file           = f'{_folder}/Elspotprices_input.csv'
     CO2emis_input_file            = f'{_folder}/CO2emis_input.csv'
     NG_price_year_input_file      = f'{_folder}/NG_price_year_input.csv'
-    DH_external_demand_input_file = str(_COMMON_DIR / 'DH_external_demand_input.csv')
     CF_wind_input_file            = f'{_folder}/CF_wind.csv'
     CF_solar_input_file           = f'{_folder}/CF_solar.csv'
     # -------------------------------------------------------------------------
-    """ Dates"""
-    dates = hours_in_period.date
-    start_date = dates[0].strftime("%Y-%m-%d")
-    end_date = (dates[-1] + timedelta(days=1)).strftime("%Y-%m-%d")
+    """ Dates (local calendar year, end exclusive)"""
+    start_date = f"{_year}-01-01"
+    end_date = f"{_year + 1}-01-01"
 
-    '''El spot prices - EUR/MWh, local time of the bidding zone'''
+    '''El spot prices - EUR/MWh, native resolution, UTC index'''
     if not Path(El_price_input_file).exists() and _zone == 'GB':
         Elspotprices = download_gb_day_ahead_prices(_year)
-        Elspotprices = remove_feb_29(Elspotprices)
-        Elspotprices.to_csv(El_price_input_file, sep=';')  # EUR/MWh
+        _write_native(Elspotprices, El_price_input_file)  # EUR/MWh, half-hourly
     elif not Path(El_price_input_file).exists():
         if _zone not in ('DK_1', 'DK_2'):
             raise NotImplementedError(
@@ -1000,18 +1188,11 @@ def pre_processing_energy_data(year: int = None, dh_peak_capacity: float = None)
             start_date=start_date,
             end_date=end_date,
             price_area=_zone.replace('_', ''),
-            timeout=60,
-            resolution="1h",  # "native" or "1h"
-            how="mean")
+            timeout=60)
 
-        #Elspotprices_data = download_energidata(dataset_name, p.start_date, p.end_date, sort_val, p.filter_area)
-        Elspotprices = Elspotprices_data[['TimeDK', 'SpotPrice' + 'EUR']].copy()
-        Elspotprices.rename(columns={'SpotPrice' + 'EUR': 'SpotPrice'}, inplace=True)
-        Elspotprices['TimeDK'] = pd.to_datetime(Elspotprices['TimeDK'])
-        Elspotprices.set_index('TimeDK', inplace=True)
-        Elspotprices = remove_feb_29(Elspotprices)
-        Elspotprices.index.name = None
-        Elspotprices.to_csv(El_price_input_file, sep=';')  # currency/MWh
+        Elspotprices = Elspotprices_data.set_index('TimeUTC')[['SpotPriceEUR']]
+        Elspotprices = Elspotprices.rename(columns={'SpotPriceEUR': 'SpotPrice'})
+        _write_native(Elspotprices, El_price_input_file)  # EUR/MWh, hourly then 15-min (2025)
     else:
         print(f"[preprocess] Skipping Elspotprices download — {El_price_input_file} already exists.")
 
@@ -1019,8 +1200,7 @@ def pre_processing_energy_data(year: int = None, dh_peak_capacity: float = None)
     # DeclarationEmissionHour was removed from the API; DeclarationGridEmission covers all years
     if not Path(CO2emis_input_file).exists() and _zone == 'GB':
         CO2_emiss_El = download_gb_co2_intensity(_year)
-        CO2_emiss_El = remove_feb_29(CO2_emiss_El)
-        CO2_emiss_El.to_csv(CO2emis_input_file, sep=';')  # t/MWh
+        _write_native(CO2_emiss_El, CO2emis_input_file)  # t/MWh, half-hourly
     elif not Path(CO2emis_input_file).exists():
         if _zone not in ('DK_1', 'DK_2'):
             raise NotImplementedError(
@@ -1034,28 +1214,18 @@ def pre_processing_energy_data(year: int = None, dh_peak_capacity: float = None)
             price_area=_zone.replace('_', ''),
             limit=0
         )
-        # Grid the series on a continuous UTC hourly axis — the SAME convention used
-        # by the electricity-price downloader — so CO2 stays row-aligned with prices
-        # (load_input_data pairs the two by position via set_axis). Any genuinely
-        # missing hour becomes NaN on the UTC grid and is filled by time
-        # interpolation (≈ mean of the neighbouring hours); the series is never
-        # shifted. The DST spring-forward skip / fall-back duplicate then appear only
-        # in the local-time (TimeDK) labels, exactly as for prices.
+        # Stored as downloaded (hourly) on the UTC axis, the same convention as the
+        # electricity prices.  Only NaN values are interpolated; missing hours are
+        # held by to_resolution when the file is loaded.
         co = CO2emis_data.query("FuelAllocationMethod == '125%'")[['HourUTC', 'CO2PerkWh']].copy()
-        co['HourUTC'] = pd.to_datetime(co['HourUTC'])
+        co['HourUTC'] = pd.to_datetime(co['HourUTC'], utc=True)
         co = (co.sort_values('HourUTC')
                 .drop_duplicates('HourUTC', keep='first')
                 .set_index('HourUTC')['CO2PerkWh'])
-        co = co.resample('1h').mean().interpolate('time').ffill().bfill()
+        co = co.interpolate('time').ffill().bfill()
         co = co / 1000.0  # t/MWh
-        # DST-safe local time, identical convention to download_dk_day_ahead_prices
-        tdk = (co.index.tz_localize('UTC')
-                       .tz_convert('Europe/Copenhagen')
-                       .tz_localize(None))
-        CO2_emiss_El = pd.DataFrame({'CO2PerMWh': co.values}, index=tdk)
-        CO2_emiss_El.index.name = None
-        CO2_emiss_El = remove_feb_29(CO2_emiss_El)
-        CO2_emiss_El.to_csv(CO2emis_input_file, sep=';')
+        CO2_emiss_El = pd.DataFrame({'CO2PerMWh': co.values}, index=co.index)
+        _write_native(CO2_emiss_El, CO2emis_input_file)
     else:
         print(f"[preprocess] Skipping CO2 emissions download — {CO2emis_input_file} already exists.")
 
@@ -1067,41 +1237,32 @@ def pre_processing_energy_data(year: int = None, dh_peak_capacity: float = None)
                   f"used as a proxy for bidding zone {_zone}.")
         if _year <= 2022:
             # due to different structure of Energinet dataset for the year 2019 and 2022
+            # (monthly prices, stored as one row per month start)
             dataset_name = 'GasMonthlyNeutralPrice'
-            #sort_val = 'sort=Month%20ASC'
-            filter_area = ''
-            sort_val = "Month ASC"  # 'sort=HourDK%20asc'
+            sort_val = "Month ASC"
             NG_price_year = download_energidata(
                 dataset_name=dataset_name,
-                start_date=start_date,  # "2025-01-01",
-                end_date=end_date,  # "2026-01-01",
+                start_date=start_date,
+                end_date=end_date,
                 sort_val=sort_val,
                 price_area='',
                 limit=0
             )
-            #NG_price_year = download_energidata(dataset_name, p.start_date, p.end_date, sort_val, filter_area)
             NG_price_col_name = 'Neutral gas price ' + 'EUR' + '/MWh'
             NG_price_year.rename(columns={'MonthlyNeutralGasPriceDKK_kWh': NG_price_col_name}, inplace=True)
-            NG_price_year.rename(columns={'Month': 'HourDK'}, inplace=True)
-            NG_price_year['HourDK'] = pd.to_datetime(NG_price_year['HourDK']).dt.tz_localize(None)
-            NG_price_year.set_index('HourDK', inplace=True)
+            NG_price_year.index = _local_to_utc(NG_price_year['Month']) # or , tz="Etc/GMT-1") to keep same as old code?
+            NG_price_year = NG_price_year.drop(columns='Month')
             NG_price_year[NG_price_col_name] = NG_price_year[NG_price_col_name] * 1000 / EUR_to_DKK  # coversion to €/MWh
-            last_rows3 = pd.DataFrame(
-                {'HourDK': hours_in_period[-1:len(hours_in_period)], NG_price_col_name: NG_price_year.iloc[-1, 0]})
-            last_rows3.set_index('HourDK', inplace=True)
-            NG_price_year = pd.concat([NG_price_year, last_rows3])
-            NG_price_year = NG_price_year.asfreq('h', method='ffill')
 
         elif _year > 2022:
             # due to different structure of Energinet dataset for the year 2019 and 2022
+            # (daily prices, stored as one row per gas day)
             dataset_name = 'GasDailyBalancingPrice'
-            #sort_val = 'sort=GasDay%20ASC'
-            #filter_area = ''
-            sort_val = "GasDay ASC"  # 'sort=HourDK%20asc'
+            sort_val = "GasDay ASC"
             THE_daily_NG_prices = download_energidata(
                 dataset_name=dataset_name,
-                start_date=start_date,  # "2025-01-01",
-                end_date=end_date,  # "2026-01-01",
+                start_date=start_date,
+                end_date=end_date,
                 sort_val=sort_val,
                 price_area='',
                 limit=0
@@ -1113,28 +1274,16 @@ def pre_processing_energy_data(year: int = None, dh_peak_capacity: float = None)
                     / THE_daily_NG_prices["ExchangeRateEUR_DKK"] * 100
             )
 
-            # --- Rename GasDay -> HourDK and parse datetime once
-            THE_daily_NG_prices = THE_daily_NG_prices.rename(columns={"GasDay": "HourDK"})
-            THE_daily_NG_prices["HourDK"] = pd.to_datetime(THE_daily_NG_prices["HourDK"], errors="coerce")
-
-            # Optional: if GasDay is a date (00:00), ensure it is normalized
-            # (doesn't hurt if it's already at midnight)
-            THE_daily_NG_prices["HourDK"] = THE_daily_NG_prices["HourDK"].dt.floor("D")
-
-            # --- Make index and keep it timezone-naive to match p.hours_in_period (also tz-naive)
-            THE_daily_NG_prices = THE_daily_NG_prices.set_index("HourDK").sort_index()
-            THE_daily_NG_prices.index = THE_daily_NG_prices.index.tz_localize(None)
-
-            # --- Reindex to your full hourly index and forward fill
-            hours = pd.DatetimeIndex(hours_in_period)  # ensures it's a DatetimeIndex
-            THE_daily_NG_prices = THE_daily_NG_prices.reindex(hours).ffill()
+            # --- GasDay is a local (Danish) date: parse, normalize to midnight, convert to UTC
+            gas_day = pd.to_datetime(THE_daily_NG_prices["GasDay"], errors="coerce").dt.floor("D")
+            THE_daily_NG_prices.index = _local_to_utc(gas_day) # or , tz="Etc/GMT-1") to keep same as old code?
+            THE_daily_NG_prices = THE_daily_NG_prices.sort_index()
 
             # --- Final series
             NG_price_year = THE_daily_NG_prices[["THE_NG_pricesEUR_MWh"]].copy()
 
-        NG_price_year = remove_feb_29(NG_price_year)
-        NG_price_year = NG_price_year.interpolate(method='linear')
-        NG_price_year.to_csv(NG_price_year_input_file, sep=';')  # €/MWh
+        NG_price_year = NG_price_year.interpolate(method='time')
+        _write_native(NG_price_year, NG_price_year_input_file)  # €/MWh, monthly or daily
     else:
         print(f"[preprocess] Skipping NG price download — {NG_price_year_input_file} already exists.")
 
@@ -1161,51 +1310,13 @@ def pre_processing_energy_data(year: int = None, dh_peak_capacity: float = None)
         NG_demand_DK['GasDay'] = pd.to_datetime(NG_demand_DK['GasDay']).dt.tz_localize(None)
         NG_demand_DK.set_index('GasDay', inplace=True)
         NG_demand_DK = remove_feb_29(NG_demand_DK)
-        # Save to data/common/ as the year-agnostic seasonal demand profile
+        # Save to data/common/ as the year-agnostic seasonal demand profile (daily)
         NG_demand_DK.to_csv(_DEFAULT_PROFILE_PATH, sep=';')
     else:
         print(f"[preprocess] Skipping NG demand download — {_DEFAULT_PROFILE_PATH} already exists.")
 
     '''District heating data'''
-    # Profile is derived from fixed 2019 Skive weather data — year-agnostic.
-    # Skip if already present in data/common/ to avoid re-reading local DMI files
-    # on non-EU (e.g. California) machines where p.DH_data_folder may be absent.
-    if not Path(DH_external_demand_input_file).exists():
-        # https://www.dmi.dk/friedata/observationer/
-        data_folder = p.DH_data_folder
-        name_files = os.listdir(data_folder)
-        DH_Skive = pd.DataFrame()
-
-        for name in name_files:
-            df_temp_2 = pd.read_csv(os.path.join(data_folder, name), sep=';', usecols=['DateTime', 'Middeltemperatur'])
-            DH_Skive = pd.concat([DH_Skive, df_temp_2])
-
-        DH_Skive = DH_Skive.drop_duplicates(subset='DateTime', keep='first')
-        DH_Skive = DH_Skive.sort_values(by=['DateTime'], ascending=True)
-        DH_Skive['DateTime'] = pd.to_datetime(DH_Skive['DateTime'])
-        DH_Skive['DateTime'] = pd.to_datetime(DH_Skive['DateTime'].dt.strftime("%Y-%m-%d %H:%M:%S+00:00"))
-        hours_in_2019 = pd.date_range('2019-01-01T00:00' + 'Z', '2020-01-01T00:00' + 'Z', freq='h')
-        hours_in_2019 = hours_in_2019.drop(hours_in_2019[-1])
-        DH_Skive = DH_Skive.set_index("DateTime").reindex(hours_in_2019)
-
-        DH_max_capacity = dh_peak_capacity if dh_peak_capacity is not None else p.DH_Skive_Capacity  # MW
-        # source: https://ens.dk/sites/ens.dk/files/Statistik/denmarks_heat_supply_2020_eng.pdf
-        DH_Tamb_min = p.DH_Tamb_min  # minimum outdoor temp --> maximum Capacity Factor
-        DH_Tamb_max = p.DH_Tamb_max  # maximum outdoor temp--> capacity Factor = 0
-        CF_DH = (DH_Tamb_max - DH_Skive['Middeltemperatur'].values) / (DH_Tamb_max - DH_Tamb_min)
-        CF_DH[CF_DH < 0] = 0
-        DH_Skive['Capacity Factor DH'] = CF_DH
-        # adjust for base load in summer months due to sanitary water
-        # assumption: mean heat load in January/July = 6 (from Aarhus data).
-        DH_CFmean_Jan = np.mean(DH_Skive.loc['2019-01', 'Capacity Factor DH'])
-        DH_CFbase_load = DH_CFmean_Jan / 4
-        DH_Skive['Capacity Factor DH'] = DH_Skive['Capacity Factor DH'] + DH_CFbase_load
-        DH_Skive['DH demand MWh'] = DH_Skive[
-                                        'Capacity Factor DH'] * DH_max_capacity
-        DH_Skive = remove_feb_29(DH_Skive)
-        DH_Skive = DH_Skive.set_axis(hours_in_period)
-        DH_Skive = DH_Skive.interpolate(method='linear')
-        DH_Skive.to_csv(DH_external_demand_input_file, sep=';')  # MWh/h
+    build_dh_profile(dh_peak_capacity)
 
     '''Onshore Wind and Solar Capacity Factors'''
     # Download CF for wind and solar corresponding to the energy year
@@ -1224,11 +1335,10 @@ def pre_processing_energy_data(year: int = None, dh_peak_capacity: float = None)
             end_date,
             latitude,
             longitude,
+            out_timezone="UTC",
         )
-        CF_wind = remove_feb_29(CF_wind)
-        CF_solar = remove_feb_29(CF_solar)
-        CF_wind.to_csv(CF_wind_input_file, sep=';')  # kg/MWh
-        CF_solar.to_csv(CF_solar_input_file, sep=';')  # kg/MWh
+        _write_native(CF_wind, CF_wind_input_file)  # hourly (RN native)
+        _write_native(CF_solar, CF_solar_input_file)
     else:
         print(f"[preprocess] Skipping CF download — {CF_wind_input_file} and {CF_solar_input_file} already exist.")
 
@@ -1265,16 +1375,16 @@ def prepare_all_inputs(targets_dict: dict, CO2_cost: float,
     -------
     dict
         ``inputs_dict`` with the following keys (each value is a
-        :class:`pandas.DataFrame` or scalar):
+        :class:`pandas.DataFrame` or scalar), all on the model snapshot index:
 
         * ``"GL_inputs"`` — GreenLab energy/material flow table
         * ``"GL_eff"`` — bus-to-bus efficiency DataFrame
-        * ``"Elspotprices"`` — hourly electricity spot prices (EUR/MWh)
-        * ``"CO2_emiss_El"`` — hourly CO₂ emission intensity (kg/MWh)
-        * ``"CF_wind"`` — hourly wind capacity factors
-        * ``"CF_solar"`` — hourly solar capacity factors
-        * ``"NG_price_year"`` — hourly natural gas price (EUR/MWh)
-        * ``"DH_external_demand"`` — hourly district-heating demand (MWh)
+        * ``"Elspotprices"`` — electricity spot prices (EUR/MWh)
+        * ``"CO2_emiss_El"`` — CO₂ emission intensity (t/MWh)
+        * ``"CF_wind"`` — wind capacity factors
+        * ``"CF_solar"`` — solar capacity factors
+        * ``"NG_price_year"`` — natural gas price (EUR/MWh)
+        * ``"DH_external_demand"`` — district-heating demand (MW)
         * ``"demands"`` — sub-dict with H₂, bioCH₄ and MeOH demand series
         * ``"CO2_cost"`` — CO₂ price scalar (EUR/t)
         * ``"max_RE_to_grid"`` — grid export fraction scalar
@@ -1335,3 +1445,7 @@ def prepare_all_inputs(targets_dict: dict, CO2_cost: float,
 
     return inputs_dict
 
+# if __name__ == "__main__":
+#     print("Starting preprocessing...")
+#     prepare_all_inputs()
+#     print("Finished preprocessing.")

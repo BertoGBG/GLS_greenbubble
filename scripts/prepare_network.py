@@ -28,7 +28,7 @@ import re
 from scripts.parameters import loop_tol
 from scripts.helpers import (en_market_prices_w_CO2, add_el_grid_import_RFNBOs,
                              ensure_bus, ensure_carrier, annuity, read_costs_at_year,
-                             resample_network)
+                             set_snapshot_weightings, scale_ramp_limits, snapshot_step_hours)
 from scripts.config import (n_options,
                             n_config,
                             rfnbos_dict,
@@ -44,17 +44,12 @@ from scripts.technology_inputs import symbiosis_n, mixture_database
 from scripts.delivery_targets import add_unmet_generators
 import CoolProp.CoolProp as CP
 from pypsa.optimization.constraints import define_total_supply_constraints
+from scripts.preprocessing import _load_native
 
 # ---- EXI_ capital-cost context (set by build_network before plant functions run) ----
 _COSTS_DIR: str | None = None
 _USD_TO_EUR: float = 0.85
 _TECH_INPUTS: dict | None = None
-
-
-def _snapshot_step_hours(n):
-    """Length of one snapshot in hours. Uses the time difference, so it also
-    works at 24 h resolution, where both snapshots fall at 00:00."""
-    return (n.snapshots[1] - n.snapshots[0]) / pd.Timedelta(hours=1)
 
 
 def _n_config_val(key: str, param: str, default):
@@ -1331,8 +1326,8 @@ def add_CO2_liquefaction(n, n_flags, inputs_dict, tech_costs, n_config, n_option
               efficiency=1,
               marginal_cost=loop_tol,
               p_nom_extendable=expansion,
-              p_nom = capacity * _snapshot_step_hours(n), # ramp limit up and down set to 1
-              p_nom_max=n_config.at["CO2 Liq storage", "max capacity"] * _snapshot_step_hours(n))
+              p_nom = capacity * snapshot_step_hours(n), # ramp limit up and down set to 1
+              p_nom_max=n_config.at["CO2 Liq storage", "max capacity"] * snapshot_step_hours(n))
 
         n.add("Link",
               prefix + "CO2 liquefaction",
@@ -1346,8 +1341,8 @@ def add_CO2_liquefaction(n, n_flags, inputs_dict, tech_costs, n_config, n_option
               p_nom_extendable=expansion,
               marginal_cost=loop_tol,
               lifetime = tech_costs.at["CO2 liquefaction small", 'lifetime'],
-              p_nom=capacity * _snapshot_step_hours(n), # ramp limit up and down set to 1
-              p_nom_max=n_config.at["CO2 Liq storage", "max capacity"] * _snapshot_step_hours(n))
+              p_nom=capacity * snapshot_step_hours(n), # ramp limit up and down set to 1
+              p_nom_max=n_config.at["CO2 Liq storage", "max capacity"] * snapshot_step_hours(n))
 
         add_CO2_liquid_sequestration(n, inputs_dict, n_options, bust_st )
 
@@ -4544,10 +4539,9 @@ def add_symbiosis(n, n_flags, inputs_dict, tech_costs):
 
         if use_ts_price:
             # Load the CSV, resample to network snapshots and apply as a
-            # time-varying marginal cost (negative = revenue for selling heat).
-            dh_ts = pd.read_csv(str(dh_price_path), index_col=0, parse_dates=True).squeeze()
-            dh_ts = dh_ts.reindex(n.snapshots).ffill().bfill()
-            flat_price = 0.0   # scalar placeholder; time series takes precedence
+            # time-varying marginal cost (negative = revenue for selling heat)
+            dh_ts = _load_native(dh_price_path, n.snapshots, year_agnostic=True).iloc[:, 0]
+            flat_price = 0.0
         else:
             flat_price = float(n_options.at["DH", "price"])
 
@@ -4774,6 +4768,7 @@ def build_network(tech_costs, inputs_dict, n_flags, n_options, p,
     network = pypsa.Network()
     network.name = run_name
     network.set_snapshots(p.hours_in_period)
+    set_snapshot_weightings(network) 
 
     # ---------------------------------------------------------
     # 2. Add basic layers (external + demand)
@@ -4882,22 +4877,8 @@ def build_network(tech_costs, inputs_dict, n_flags, n_options, p,
     # Convert EXI_ components with remaining_investment_fraction > 0 to extendable-fixed
     _apply_exi_residual_costs(network)
 
-    # Temporal resampling
-    # Skipped in rolling-horizon mode: RH loads a user-provided fixed-capacity network
-    # via network_path and slides a window over the full hourly time series internally —
-    # resampling here would have no effect on the actual RH solve.
-    resolution = clustering["temporal"]["resolution"]
-    if resolution:
-        if rolling_horizon["enabled"]:
-            _warnings.warn(
-                f"clustering.temporal.resolution='{resolution}' is set but "
-                "rolling_horizon.enabled=true: resampling is skipped. "
-                "The RH solver uses the network_path network at its original resolution.",
-                UserWarning,
-                stacklevel=2,
-            )
-        else:
-            network = resample_network(network, resolution)
+    # Ramp limits in n_config are given per 15 min -> convert to per snapshot
+    scale_ramp_limits(network)
 
     # Load shedding: undelivered demand at a penalty instead of an infeasible
     # problem. Added after resampling so it is sized to the resampled peak load.

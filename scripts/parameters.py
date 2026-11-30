@@ -23,6 +23,7 @@ import os
 from pathlib import Path
 from scripts.config import En_price_year, year_investment, latitude, longitude, EUR_to_DKK
 from scripts.config import bidding_zone as _bidding_zone_cfg
+from scripts.config import clustering
 from scripts.helpers import build_snapshots, is_eu_or_us, find_bidding_zone
 
 
@@ -74,7 +75,9 @@ eia_api    = os.environ.get("EIA_API_KEY", "")
 
 
 '''Build snapshots Time Period in DK'''
-hours_in_period, start_date, end_date = build_snapshots(En_price_year)
+resolution = clustering["temporal"]["resolution"]
+snapshots, start_date, end_date = build_snapshots(En_price_year, freq=resolution if resolution else "1h")
+hours_in_period = snapshots # temporary backwards compatibility fix !!
 
 '''Define reference empty data frame''' #  used in preprocessing
 ref_col_name = 'ref col'

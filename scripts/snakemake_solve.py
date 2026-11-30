@@ -37,6 +37,7 @@ network_name = snakemake.wildcards.network
 
 # ---- Load pre-built network and supporting data
 n = pypsa.Network(snakemake.input.network)
+#n.set_snapshots(n.snapshots[:7*24])
 
 with open(snakemake.input.comp_alloc, "rb") as fh:
     _alloc_payload = pickle.load(fh)
@@ -96,6 +97,50 @@ for key, net in networks_dict.items():
         return_model      = c.optimization["return_model"],
         n_name            = name,
     )
+
+    # if condition in ["infeasible", "infeasible_or_unbounded"]:
+    #     n.model.to_file("debug.lp")
+    #     grb = model.solver_model
+
+    #     print("Computing IIS...")
+    #     grb.computeIIS()
+
+    #     print("Writing IIS...")
+    #     grb.write("debug.ilp")
+
+    #     print("Done.")
+
+    #     from collections import defaultdict
+    #     import re
+    #     from contextlib import redirect_stdout
+
+    #     with open("iis_decoded.txt", "w") as f:
+    #         with redirect_stdout(f):
+    #             m = n.model
+
+    #             txt = open("debug.ilp").read()
+
+    #             cons = sorted({int(x) for x in re.findall(r"^\s*c(\d+):", txt, re.M)})
+    #             vars_ = sorted({int(x) for x in re.findall(r"\bx(\d+)\b", txt)})
+
+    #             for title, labels, reg in (
+    #                 ("constraints", cons, m.constraints),
+    #                 ("variables", vars_, m.variables),
+    #             ):
+    #                 summary = defaultdict(list)
+
+    #                 for lab in labels:
+    #                     try:
+    #                         name, coord = reg.get_label_position(lab)
+    #                         summary[name].append(coord)
+    #                     except Exception as e:
+    #                         print("failed", lab, e)
+
+    #                 print(f"\n=== {title} ===")
+    #                 for name, coords in summary.items():
+    #                     print(name, len(coords))
+    #                     print(coords[:20])
+
     networks_dict[key] = net
 
     # Load shedding: report undelivered demand, then drop generators never used.
