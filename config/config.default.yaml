@@ -94,6 +94,8 @@ optimization:
   collect_all_duals:  true
   return_model:       true
   overrides:          null
+  mip_gap:            0.005        # MILP only (committable): stop at this relative gap
+  mip_time_limit:     3600         # s, MILP only: stop and keep the best solution found
   zero_threshold_MW:  0.01         # MW — components below this are treated as not built
 
 # docs: https://gls-greenbubble.readthedocs.io/en/latest/configuration.html#config-stochastic
@@ -117,12 +119,13 @@ stochastic:
     '2022': 0
     '2023': 0
     '2024': 0
-  EVPI: true
+  EVPI: true    # expected value of perfect information: one wait-and-see solve per scenario
+  VSS: false    # value of the stochastic solution: one expected-value solve + one per scenario
 
 # docs: https://gls-greenbubble.readthedocs.io/en/latest/configuration.html#config-clustering
 clustering:
   temporal:
-    resolution: 4h   # false | "4h" | "8h" | "24h"
+    resolution: 4h   # false | "15min" | "30min" | "1h" | "4h"
 
 # docs: https://gls-greenbubble.readthedocs.io/en/latest/configuration.html#config-rolling-horizon
 rolling_horizon:

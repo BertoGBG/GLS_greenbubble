@@ -42,6 +42,7 @@ Enable stochastic mode in ``config/config.yaml``:
        '2024': 0
        '2025': 0
      EVPI: true        # also compute Expected Value of Perfect Information
+     VSS: false        # also compute the Value of the Stochastic Solution
 
 Each scenario year must have preprocessed input data.  Snakemake downloads
 and preprocesses all scenario years automatically before building the coupled
@@ -64,50 +65,68 @@ of ``DET``, so stochastic and deterministic results never overwrite each other.
 
 ---
 
-EVPI
-----
+EVPI and VSS
+------------
 
-When ``EVPI: true``, GreenBubble runs one additional deterministic solve per
-scenario (with perfect foresight for that year) and computes the
-**Expected Value of Perfect Information**:
+Both compare the stochastic solution with deterministic ones. All networks
+are taken from the stochastic network before it is solved, with
+``n.get_scenario()``, so they use exactly its scenario data.
 
-.. code-block:: text
+.. list-table::
+   :header-rows: 1
+   :widths: 12 58 30
 
-   EVPI = E[cost under perfect information] − cost of stochastic solution
+   * - Value
+     - Problem solved
+     - Extra solves
+   * - RP
+     - The stochastic problem: one design for all scenarios
+     - –
+   * - E_WS
+     - Wait-and-see: each scenario on its own, with its own design;
+       probability-weighted mean of the costs
+     - one per scenario (``EVPI``)
+   * - EV
+     - Expected value: one deterministic problem whose time series are the
+       probability-weighted mean over scenarios
+     - one (``VSS``)
+   * - EEV
+     - The EV design, capacities fixed, dispatched in each scenario;
+       probability-weighted mean of the costs
+     - one per scenario (``VSS``)
 
-EVPI is written to ``networks/evpi.yaml`` in the output folder.
-It is automatically disabled when ``stochastic: false``.
+.. math::
+
+   \mathrm{EVPI} = \mathrm{RP} - \mathrm{E\_WS} \ge 0, \qquad
+   \mathrm{VSS} = \mathrm{EEV} - \mathrm{RP} \ge 0
+
+EVPI is what perfect foresight of the scenario would be worth. VSS is what
+the stochastic design saves against a design for average conditions. Both
+use total annual system cost. In EEV, load shedding at
+``targets.load_shedding_cost`` covers any demand the EV design cannot meet in
+a scenario.
+
+The results go to ``csv/value_of_information.csv``: WS and EEV objectives
+per scenario, then RP, E_WS, EVPI, EV, EEV and VSS. The WS, EV and EEV
+networks are exported next to the stochastic one (``*_WS_<year>_OPT.nc``,
+``*_EV_OPT.nc``, ``*_EEV_<year>_OPT.nc``). Both options are disabled when
+``stochastic: false``. With unit commitment the solves are MILPs; set a MIP
+gap well below the values you expect, or EVPI and VSS are lost in the gap.
 
 ---
 
 Limitations
 -----------
 
-- **MILP (committable links)** is incompatible with stochastic mode — PyPSA's
-  stochastic multi-scenario LP requires a pure LP (no binary variables).
-  Set ``committable: false`` for all technologies when using stochastic mode.
-  Note: committable + extendable *is* supported in deterministic capacity
-  expansion via PyPSA's big-M formulation; see
-  `committable-extendable example <https://docs.pypsa.org/latest/examples/committable-extendable/>`_.
-- **Ramp limits** are incompatible with stochastic mode — PyPSA's
-  ``define_ramp_limit_constraints`` does not reliably support the
-  ``(scenario, name)`` multi-index that ``n.set_scenarios()`` introduces.
-  Confirmed empirically (July 2026) against both the project's pinned
-  PyPSA 1.0.7 and the latest release (1.2.4) with minimal repros:
-
-  - any **fixed** (``expansion: false``) component with a ramp limit fails
-    (index-alignment error between the ramp constraint and ``p_nom``);
-  - **two or more** distinct **extendable** components with ramp limits fail
-    too (a different error, from an xarray MultiIndex ``.sel()`` limitation);
-  - only a single extendable ramp-limited component happens to work on
-    1.0.7 — but this is not a realistic case (any real network has several
-    ramp-limited techs), and 1.2.4 breaks even that case.
-
-  Upgrading PyPSA does **not** fix this — 1.2.4 rewrote the constraint code
-  with explicit multi-index handling, but still fails, with different
-  errors, on every case above. Set ``ramp limit up`` / ``ramp limit down``
-  to ``null`` in ``n_config.yaml`` for every ramp-limited technology enabled
-  in a stochastic run (see ``tutorials/4_stochastic/n_config.yaml``).
+- **Unit commitment (committable links)** works in stochastic mode from
+  PyPSA 1.4, also for extendable technologies. The problem becomes a MILP that
+  grows with the number of scenarios. EVPI is only meaningful when the MIP gap
+  is well below it: set ``optimization.overrides: {MIPGap: 1e-4}`` or tighter.
+- **Ramp limits** work in stochastic mode from PyPSA 1.3 on. Earlier
+  releases (1.0.7 to 1.2.4) failed to build ramp-limit constraints on a
+  scenario network, so older configurations set ``ramp limit up`` /
+  ``ramp limit down`` to ``null`` for stochastic runs. That is no longer
+  needed.
 - **Temporal resampling** with stochastic mode issues a warning (scenarios are
   resampled independently; see :ref:`guide-temporal-resolution`).
 

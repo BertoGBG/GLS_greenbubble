@@ -4,8 +4,10 @@
 Handles:
   - single deterministic solve
   - stochastic solve (single multi-scenario network)
-  - EVPI wait-and-see deterministic networks per scenario
-Exports OPT network, saves config, network_comp_allocation and EVPI CSV.
+  - wait-and-see networks per scenario (EVPI)
+  - expected-value network and its evaluation per scenario (VSS)
+Exports OPT network, saves config, network_comp_allocation and the
+value-of-information CSV.
 """
 from pathlib import Path
 import sys
@@ -20,10 +22,13 @@ from scripts.helpers import (
     save_config,
     save_network_comp_allocation,
     create_folder_if_not_exists,
-    compare_objective,
 )
 from scripts.plots import print_network
 from scripts.delivery_targets import unmet_deliveries, drop_unused_unmet
+from scripts.stochastic_values import (
+    wait_and_see_networks, expected_value_network, fix_capacities, objective,
+    value_of_information,
+)
 from scripts import config as c, parameters as p
 
 # ---- Folder layout derived from the declared output path
@@ -57,9 +62,12 @@ print_network(
     is_stochastic = c.stochastic["stochastic"],
 )
 
-# ---- Assemble networks dict (main + WS for EVPI)
+# ---- Assemble networks dict (main + WS for EVPI + EV for VSS)
+# WS, EV and EEV networks are taken from the unsolved stochastic network, so
+# they share its scenario data (prices, capacity factors, CO2 costs) exactly.
 networks_dict = {}
 n_names_dict  = {}
+eev_networks  = {}
 
 if c.stochastic["stochastic"]:
     from scripts.create_stoch_scenarios import scenarios
@@ -68,12 +76,15 @@ if c.stochastic["stochastic"]:
     n_names_dict["stoch"]  = network_name
 
     if c.stochastic["EVPI"]:
-        # Wait-and-see networks are taken from the unsolved stochastic network,
-        # so they share its scenario data (prices, capacity factors, CO2 costs)
-        # exactly; rebuilding them per year priced the grid differently.
-        for year in n.scenarios:
-            networks_dict[str(year)] = n.get_scenario(year)
-            n_names_dict[str(year)]  = f"{network_name}_WS_{year}"
+        for year, n_ws in wait_and_see_networks(n).items():
+            networks_dict[year] = n_ws
+            n_names_dict[year]  = f"{network_name}_WS_{year}"
+
+    if c.stochastic["VSS"]:
+        networks_dict["EV"] = expected_value_network(n)
+        n_names_dict["EV"]  = f"{network_name}_EV"
+        # solved after the EV network, with its capacities fixed
+        eev_networks = wait_and_see_networks(n)
 
     c.n_flags["print"]     = False
     c.n_flags_opt["print"] = False
@@ -83,16 +94,17 @@ else:
     n_names_dict["network"]  = network_name
 
 # ---- Solve all networks
-for key, net in networks_dict.items():
-    name = n_names_dict[key]
+def solve(key, net, name):
     print(f"Solving: {name}")
-    status, condition, used_solver, used_opts, model = build_model_solve_network(
+    build_model_solve_network(
         net,
         results_folder    = results_folder,
         solver            = c.optimization["solver"],
         profile           = c.optimization["solver_profile"],
         n_config          = c.n_config,
         overrides         = c.optimization["overrides"],
+        mip_gap           = c.optimization["mip_gap"],
+        mip_time_limit    = c.optimization["mip_time_limit"],
         collect_all_duals = c.optimization["collect_all_duals"],
         return_model      = c.optimization["return_model"],
         n_name            = name,
@@ -142,6 +154,7 @@ for key, net in networks_dict.items():
     #                     print(coords[:20])
 
     networks_dict[key] = net
+    n_names_dict[key]  = name
 
     # Load shedding: report undelivered demand, then drop generators never used.
     # The stochastic network keeps them: its components are indexed per scenario.
@@ -151,6 +164,15 @@ for key, net in networks_dict.items():
               f"(load shedding at {c.targets_dict['load_shedding_cost']:g} EUR/MWh)")
     if key != "stoch":
         drop_unused_unmet(net)
+
+
+for key, net in list(networks_dict.items()):
+    solve(key, net, n_names_dict[key])
+
+# EEV: the EV design dispatched in each scenario
+for year, n_eev in eev_networks.items():
+    fix_capacities(n_eev, networks_dict["EV"])
+    solve(f"EEV_{year}", n_eev, f"{network_name}_EEV_{year}")
 
 def zero_small_capacities(n, threshold_mw):
     """Zero solver-noise artifacts before export.
@@ -236,12 +258,14 @@ print_network(
 save_config(results_folder, c)
 save_network_comp_allocation(results_folder, network_comp_allocation)
 
-# ---- EVPI
-if c.stochastic["EVPI"]:
-    df_evpi = compare_objective(
-        networks_dict["stoch"],
-        {k: v for k, v in networks_dict.items() if k != "stoch"},
+# ---- Value of information: EVPI and VSS
+if c.stochastic["EVPI"] or c.stochastic["VSS"]:
+    df_voi = value_of_information(
+        objective(networks_dict["stoch"]),
         scenarios,
+        ws  = {y: networks_dict[y] for y in map(str, scenarios) if y in networks_dict},
+        ev  = networks_dict.get("EV"),
+        eev = {k.removeprefix("EEV_"): v for k, v in networks_dict.items() if k.startswith("EEV_")},
     )
-    df_evpi.to_csv(Path(csv_folder) / "EVPI.csv")
-    print(df_evpi)
+    df_voi.to_csv(Path(csv_folder) / "value_of_information.csv")
+    print(df_voi)

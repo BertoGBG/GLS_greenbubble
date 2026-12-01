@@ -52,20 +52,13 @@ on its own prices and renewable profiles). Scenarios carry a probability
      EVPI: false
      # scenarios 2022/2023/2024 and their weights are set in config.default.yaml
 
-.. admonition:: Stochastic needs a pure LP — two required changes
-   :class: caution
+.. admonition:: Unit commitment and ramp limits
+   :class: note
 
-   The ``tutorials/4_stochastic/n_config.yaml`` already applies these; they are
-   the reason it differs from the Tutorial 2 brownfield n_config:
-
-   #. **No unit commitment** — ``committable: false`` everywhere (stochastic
-      cannot use binary variables).
-   #. **No ramp limits** — set ``ramp limit up`` / ``ramp limit down`` to
-      ``null`` for electrolysis, methanolisation, biomethanation and
-      biomethanation CO2. PyPSA cannot build ramp-limit constraints on a
-      scenario network — confirmed on both 1.0.7 (pinned) and the latest
-      release (1.2.4), and a value such as ``1`` still builds them — only
-      ``null`` disables them. See :ref:`guide-stochastic` → *Limitations*.
+   This tutorial keeps ``committable: false``, so it solves as an LP. Unit
+   commitment also works on scenario networks from PyPSA 1.4, as a MILP. Ramp
+   limits stay on: they work on scenario networks from PyPSA 1.3. See
+   :ref:`guide-stochastic` → *Limitations*.
 
 The output folder uses the ``STC`` token instead of ``DET``.
 Temporal resolution is set to ``24h``. The stochastic LP holds all three years
@@ -157,6 +150,8 @@ The same fixed-capacity plant dispatches differently in each scenario:
    - Here ``EVPI: false``. Set ``EVPI: true`` to also solve each year with
      perfect foresight and quantify the **Expected Value of Perfect
      Information**, the annual value of knowing next year's market in advance.
+     ``VSS: true`` adds the **Value of the Stochastic Solution**, the saving
+     against a design for average conditions.
 
 ---
 
@@ -164,8 +159,7 @@ What you learned
 ----------------
 
 - The **here-and-now vs wait-and-see** two-stage structure and expected-cost objective.
-- How to enable stochastic mode and the **pure-LP requirements** (no committable,
-  null ramp limits).
+- How to enable stochastic mode.
 - Reading a stochastic design as a **robust hedge** across scenarios, and
   interpreting scenario-level profitability spreads.
 

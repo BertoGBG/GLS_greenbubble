@@ -38,9 +38,6 @@ import calendar
 import os
 import time
 import reverse_geocoder as rg
-from contextlib import contextmanager
-import logging
-import re
 import warnings
 import pypsa
 import re
@@ -869,7 +866,9 @@ def add_custom_constraints_stores(n, m, n_config=None, case_insensitive=True):
         coord_vals = set(var.coords[dim].values)
         if key not in coord_vals:
             return None
-        return var.sel({dim: key})
+        # drop the scalar coordinate: two selections with different names would
+        # otherwise carry conflicting coordinates, which linopy v1 rejects
+        return var.sel({dim: key}, drop=True)
 
     # -----------------------
     # expressions for p_nom/e_nom
@@ -1446,7 +1445,7 @@ def add_grid_connection_shared_capacity_constraint(
             if link_key not in names:
                 return None
             key = link_key
-        return v.sel(name=key)
+        return v.sel(name=key, drop=True)   # see _safe_sel in add_custom_constraints_stores
 
     import_expr = _link_p_nom_expr(import_link)
     export_expr = _link_p_nom_expr(export_link)
@@ -1467,89 +1466,208 @@ def _apply_common_overrides(solver, opts, threads=None, time_limit=None):
         key = "TimeLimit" if solver == "gurobi" else "time_limit"
         opts[key] = float(time_limit)
 
-@contextmanager
-def capture_pypsa_unassigned_constraints():
-    logger = logging.getLogger("pypsa.optimization.optimize")
-    records = []
+def mip_options(solver, mip_gap=None, mip_time_limit=None):
+    """Solver options that stop a MILP early: relative gap and time limit.
 
-    class _Handler(logging.Handler):
-        def emit(self, record):
-            records.append(record.getMessage())
+    Applied only to models with integer variables, so an LP keeps solving
+    to optimality without a time limit. ``None`` leaves the solver default.
+    """
+    gurobi = solver == "gurobi"
+    opts = {}
+    if mip_gap is not None:
+        opts["MIPGap" if gurobi else "mip_rel_gap"] = float(mip_gap)
+    if mip_time_limit is not None:
+        opts["TimeLimit" if gurobi else "time_limit"] = float(mip_time_limit)
+    return opts
 
-    h = _Handler()
-    logger.addHandler(h)
+
+DUALITY_RTOL = 1e-5
+
+
+def _constraint_dual_dataset(con):
+    """Dual and right-hand side of one linopy constraint, masked entries as NaN.
+
+    Returns None when the constraint carries no dual (e.g. a MILP solve).
+    """
+    if "dual" not in con.data:
+        return None
+    active = con.labels != -1
+    ds = xr.Dataset({"dual": con.dual.where(active), "rhs": con.rhs.where(active)})
+    signs = np.unique(con.sign.values.astype(str))
+    if len(signs) == 1:
+        ds.attrs["sign"] = str(signs[0])
+    else:
+        ds["sign"] = con.sign.astype(str)
+    # Drop scalar coordinates left over from selections; they collide across groups.
+    return ds.drop_vars([k for k in ds.coords if k not in ds.dims])
+
+
+def _objective_constant(m):
     try:
-        yield records
-    finally:
-        logger.removeHandler(h)
+        return float(m.objective.expression.const.sum())
+    except AttributeError:
+        return 0.0
 
 
-def parse_unassigned_constraint_blocks(log_messages):
-    blocks = []
-    for msg in log_messages:
-        if "shadow-prices of the constraints" in msg:
-            m = re.search(r"constraints (.*) were not assigned", msg)
-            if m:
-                blocks.extend([x.strip() for x in m.group(1).split(",")])
+def _bounded_variable_terms(m):
+    """Objective share of variables with linopy bounds: reduced cost × value.
 
-    # unique, preserve order
-    seen, out = set(), []
-    for b in blocks:
-        if b and b not in seen:
-            seen.add(b)
-            out.append(b)
-    return out
+    PyPSA writes almost every bound as an explicit constraint, whose dual is
+    exported. The exception is ``objective_constant``, the capex of existing
+    assets, which PyPSA adds as a variable fixed by ``lower = upper``. Its share
+    of the objective is carried by the reduced cost ``r = c - Aᵀy``, which
+    linopy does not return, so it is computed here from the model matrices.
+
+    Returns ``{variable name: sum of r_j * x_j}`` for every bounded variable.
+    """
+    bounded = []
+    for key, var in m.variables.items():
+        active = var.labels != -1
+        lower, upper = var.lower.where(active), var.upper.where(active)
+        if bool(((lower != 0) & np.isfinite(lower)).any()) or bool(np.isfinite(upper).any()):
+            bounded.append(key)
+    if not bounded:
+        return {}
+
+    M = m.matrices
+    vlabels = M.vlabels
+    y = np.nan_to_num(M.dual)
+    terms = {}
+    for key in bounded:
+        labels = m.variables[key].labels.values.ravel()
+        cols = np.flatnonzero(np.isin(vlabels, labels[labels != -1]))
+        reduced = M.c[cols] - M.A[:, cols].T @ y
+        terms[key] = float(np.nansum(reduced * M.sol[cols]))
+    return terms
 
 
-def export_constraint_duals(n, patterns, outpath, compress=True):
+def dual_objective(n):
+    """Objective rebuilt from the duals alone (strong duality).
+
+    For an LP solved to optimality
+    ``objective = sum(rhs * dual) + sum(reduced cost * value of bounded variables)
+    + objective constant``. In PyPSA the bounded-variable term is the capex of
+    existing assets (variable ``objective_constant``), and zero in greenfield runs.
+
+    Returns a dict with ``objective``, ``dual_objective``, ``residual`` (relative),
+    ``by_constraint`` (pd.Series of rhs·dual per constraint), ``bounded_variables``
+    ({name: reduced cost × value}) and ``objective_constant``; None without duals.
+    """
     m = n.model
-    keys = [k for k in m.constraints if any(k.startswith(p) for p in patterns)]
+    parts = {}
+    for key, con in m.constraints.items():
+        ds = _constraint_dual_dataset(con)
+        if ds is not None:
+            parts[key] = float((ds["rhs"] * ds["dual"]).sum())
+    if not parts:
+        return None
 
-    data_vars = {}
-    for k in keys:
-        c = m.constraints[k]
-        d = getattr(c, "dual", None)
-        if d is None:
-            continue
+    bounded = _bounded_variable_terms(m)
+    const = _objective_constant(m)
+    objective = float(m.objective.value)
+    dual_obj = sum(parts.values()) + sum(bounded.values()) + const
+    return {
+        "objective": objective,
+        "dual_objective": dual_obj,
+        "objective_constant": const,
+        "residual": abs(objective - dual_obj) / max(abs(objective), 1.0),
+        "by_constraint": pd.Series(parts).sort_values(key=abs, ascending=False),
+        "bounded_variables": bounded,
+    }
 
-        if "name" in d.dims:
-            if k.startswith("Generator-"):
-                d = d.rename({"name": "generator"})
-            elif k.startswith("Link-"):
-                d = d.rename({"name": "link"})
-            elif k.startswith("Store-"):
-                d = d.rename({"name": "store"})
-            elif k.startswith("Bus-"):
-                d = d.rename({"name": "bus"})
 
-        # Drop problematic coordinate called 'name'
-        if "name" in d.coords and "name" not in d.dims:
-            d = d.reset_coords("name", drop=True)
+def export_all_duals(n, outpath, compress=True):
+    """Write the dual and right-hand side of every linopy constraint to NetCDF.
 
-        data_vars[k] = d
+    Each constraint goes into its own NetCDF group, named after the constraint,
+    with variables ``dual`` and ``rhs`` and the constraint sign as attribute.
+    Separate groups keep each constraint on its own coordinates: merging them
+    into one dataset (``m.dual``) outer-joins the shared ``name`` dimension and
+    pads every constraint with NaN for all components in the model.
 
-    if not data_vars:
+    The root group stores the objective, its constant, the reduced-cost terms
+    of bounded variables (``bounded_term:<variable>``, the capex of existing
+    assets in PyPSA) and the strong-duality residual, so the objective can be rebuilt from the file alone with
+    :func:`dual_objective_from_file`. Read the groups with :func:`load_duals`.
+
+    Returns the :func:`dual_objective` summary, or None if there are no duals.
+    """
+    summary = dual_objective(n)
+    if summary is None:
         warnings.warn(
-            "No constraint duals were available to export (solver returned no "
-            "shadow prices — e.g. a barrier solve with Crossover=0 has no basis). "
-            "Skipping dual export; the primal solution is unaffected.",
+            "No constraint duals were available to export (MILP solve, or the "
+            "solver returned no shadow prices). Skipping dual export; the primal "
+            "solution is unaffected.",
             RuntimeWarning,
             stacklevel=2,
         )
         return None
 
-    ds = xr.Dataset(data_vars)
-
     outpath = Path(outpath)
     outpath.parent.mkdir(parents=True, exist_ok=True)
 
-    if compress:
-        encoding = {v: {"zlib": True, "complevel": 4} for v in ds.data_vars}
-        ds.to_netcdf(outpath, encoding=encoding)
-    else:
-        ds.to_netcdf(outpath)
+    root = xr.Dataset(attrs={
+        "objective": summary["objective"],
+        "dual_objective": summary["dual_objective"],
+        "objective_constant": summary["objective_constant"],
+        "duality_residual": summary["residual"],
+        "constraints": ",".join(summary["by_constraint"].index),
+        "bounded_variables": ",".join(summary["bounded_variables"]),
+        **{f"bounded_term:{k}": v for k, v in summary["bounded_variables"].items()},
+    })
+    root.to_netcdf(outpath, mode="w")
 
-    return ds
+    for key, con in n.model.constraints.items():
+        ds = _constraint_dual_dataset(con)
+        if ds is None:
+            continue
+        encoding = {}
+        if compress:
+            encoding = {v: {"zlib": True, "complevel": 4}
+                        for v in ds.data_vars if ds[v].dtype.kind == "f"}
+        ds.to_netcdf(outpath, mode="a", group=key.replace("/", "_"), encoding=encoding)
+
+    return summary
+
+
+def load_duals(path):
+    """Read a file written by :func:`export_all_duals` into ``{constraint: Dataset}``."""
+    root = xr.open_dataset(path)
+    names = [k for k in root.attrs.get("constraints", "").split(",") if k]
+    root.close()
+    return {k: xr.load_dataset(path, group=k.replace("/", "_")) for k in names}
+
+
+def dual_objective_from_file(path):
+    """Rebuild the objective from a duals file alone.
+
+    ``sum(rhs * dual)`` over all constraint groups, plus the bounded-variable
+    terms (existing-asset capex) and the objective constant from the root attributes.
+    """
+    with xr.open_dataset(path) as root:
+        attrs = dict(root.attrs)
+    const = float(attrs.get("objective_constant", 0.0))
+    bounded = sum(float(v) for k, v in attrs.items() if k.startswith("bounded_term:"))
+    duals = sum(float((ds["rhs"] * ds["dual"]).sum()) for ds in load_duals(path).values())
+    return duals + bounded + const
+
+
+def _assign_all_duals_to_network(n):
+    """Write every dual PyPSA can place onto the network as ``mu_*`` attributes.
+
+    ``solve_model`` has already assigned the standard duals and divided the bus
+    prices by the snapshot weightings. A second ``assign_duals`` call overwrites
+    ``marginal_price`` with the raw duals, so the scaled prices are restored
+    afterwards, also when the call fails part-way (custom constraints with
+    scenarios raise ``NotImplementedError`` in PyPSA).
+    """
+    prices = n.buses_t.marginal_price.copy()
+    try:
+        n.optimize.assign_duals(assign_all_duals=True)
+    except Exception as e:
+        print(f"⚠️ PyPSA could not assign all duals to the network (continuing): {e}")
+    finally:
+        n.buses_t["marginal_price"] = prices
 
 
 def build_model_solve_network(
@@ -1562,6 +1680,8 @@ def build_model_solve_network(
     time_limit=None,
     threads=None,
     overrides=None,
+    mip_gap=0.005,
+    mip_time_limit=3600,
     collect_all_duals=False,
     compress_duals=True,
     return_model=True,
@@ -1605,37 +1725,25 @@ def build_model_solve_network(
 
     _normalize_component_index_names(n)
 
-    # ---- MILP + stochastic guard ----
+    # ---- MILP + stochastic note ----
+    # Unit commitment works on scenario networks from PyPSA 1.4, but the MILP
+    # grows with the number of scenarios and EVPI is only meaningful when the
+    # MIP gap is well below EVPI itself.
     _committable_links = (
         n.links.index[n.links["committable"].astype(bool)].tolist()
         if "committable" in n.links.columns else []
     )
     if _committable_links and stochastic["stochastic"]:
-        warnings.warn(
-            f"\n⚠️  MILP + STOCHASTIC NOT SUPPORTED\n"
-            f"   Committable links detected: {_committable_links}\n"
-            f"   PyPSA stochastic optimization requires a pure LP (no binary variables).\n"
-            f"   Unit commitment (committable=True) will be IGNORED or cause solver errors.\n"
-            f"   → Disable committable in n_config.yaml OR disable stochastic in config.yaml.",
-            RuntimeWarning,
-            stacklevel=2,
-        )
         print(
-            f"\n⚠️  WARNING: MILP + STOCHASTIC NOT SUPPORTED — "
-            f"committable links {_committable_links} detected with stochastic=True. "
-            f"Disable one or the other.\n"
+            f"[solve] stochastic MILP: committable links {_committable_links}. "
+            "Expect longer solves; for EVPI set optimization.mip_gap well "
+            "below it (e.g. 1e-4)."
         )
 
     try:
-        if stochastic["stochastic"]:
-            print("Removing ramp limits for stochastic run")
-            for comp in ("generators", "links"):
-                df = getattr(n, comp)
-                for attr in ("ramp_limit_up", "ramp_limit_down"):
-                    if attr in df.columns:
-                        df[attr] = np.nan
-
-        m = n.optimize.create_model()
+        # explicit, as the default flips to False in PyPSA 2.0; True keeps
+        # n.objective comparable with runs from PyPSA 1.0.7
+        m = n.optimize.create_model(include_objective_constant=True)
         print("Model variables:", list(m.variables))
 
         if getattr(n, "model", None) is not m:
@@ -1691,6 +1799,11 @@ def build_model_solve_network(
 
     opts = deepcopy(base)
     _apply_common_overrides(solver, opts, threads=threads, time_limit=time_limit)
+    is_milp = bool(len(n.model.binaries) or len(n.model.integers))
+    if is_milp:
+        mip_opts = mip_options(solver, mip_gap, mip_time_limit)
+        opts.update(mip_opts)
+        print(f"[solve] MILP: {mip_opts}")
     if overrides:
         opts.update(overrides)
 
@@ -1700,63 +1813,48 @@ def build_model_solve_network(
     dual_dir = results_folder / "duals"
     dual_dir.mkdir(parents=True, exist_ok=True)
 
-    # ---- Solve + (optional) dual collection ----
-    with capture_pypsa_unassigned_constraints() as log_msgs:
-        status, condition = n.optimize.solve_model(
-            solver_name=solver,
-            io_api=io_api,
-            assign_all_duals=False,
-            **opts,
+    # ---- Solve (assigns primals, standard duals and scaled prices) ----
+    status, condition = n.optimize.solve_model(
+        solver_name=solver,
+        io_api=io_api,
+        assign_all_duals=False,
+        **opts,
+    )
+
+    if condition == "time_limit":
+        warnings.warn(
+            f"The solver stopped at its time limit ({opts.get('TimeLimit', opts.get('time_limit'))} s). "
+            "The network holds the best solution found, which may not be optimal.",
+            RuntimeWarning,
+            stacklevel=2,
         )
 
-        # primals
-        try:
-            n.optimize.assign_solution()
-        except Exception:
-            pass
-
-        if collect_all_duals:
-            try:
-                n.optimize.assign_duals(assign_all_duals=True)
-            except Exception as e:
-                # keep going; we can still export from linopy
-                print(f"⚠️ PyPSA dual writeback raised (continuing): {e}")
-            else:
-                # assign_duals writes raw LP duals into buses_t.marginal_price.
-                # post_processing (called inside solve_model) already divided by
-                # snapshot_weightings to give €/MWh — re-apply that here because
-                # the second assign_duals call overwrote those normalized values.
-                _sns = n.snapshots
-                _w = n.snapshot_weightings.objective.reindex(_sns)
-                if not n.buses_t.marginal_price.empty:
-                    n.buses_t.marginal_price.loc[_sns] = (
-                        n.buses_t.marginal_price.loc[_sns].divide(_w, axis=0)
-                    )
-
-    # ---- Export only unassigned constraints ----
-    unassigned = []
+    # ---- All duals: onto the network where PyPSA can, and all to file ----
     dual_export_path = None
+    residual = None
+    if collect_all_duals and status == "ok":
+        _assign_all_duals_to_network(n)
 
-    if collect_all_duals:
-        unassigned = parse_unassigned_constraint_blocks(log_msgs)
-
-        custom = [k for k in n.model.constraints if "__" in k]
-
-        # export both: PyPSA-unassigned + all custom constraints
-        patterns = list(dict.fromkeys(unassigned + custom))  # unique, keep order
-
-        if patterns:
-            dual_export_path = dual_dir / f"duals_export_{n_name}.nc"
-            ds = export_constraint_duals(
-                n,
-                patterns=patterns,
-                outpath=dual_export_path,
-                compress=compress_duals,
+        dual_export_path = dual_dir / f"duals_{n_name}.nc"
+        summary = export_all_duals(n, dual_export_path, compress=compress_duals)
+        if summary is None:
+            dual_export_path = None
+        else:
+            residual = summary["residual"]
+            print(
+                f"Duals of {len(summary['by_constraint'])} constraints saved to {dual_export_path}\n"
+                f"   objective {summary['objective']:.6g}, from duals {summary['dual_objective']:.6g} "
+                f"(relative residual {residual:.1e})"
             )
-            if ds is None:
-                dual_export_path = None
-            else:
-                print("Exported dual blocks:", [k for k in ds.data_vars])
+            if residual > DUALITY_RTOL:
+                warnings.warn(
+                    f"The objective rebuilt from the duals differs by {residual:.1e} "
+                    f"(relative) from the solver objective. Duals are approximate "
+                    f"(barrier without crossover?) or a constraint is missing from "
+                    f"the export. Bounded variables: {summary['bounded_variables']}",
+                    RuntimeWarning,
+                    stacklevel=2,
+                )
 
     # ---- meta breadcrumbs ----
     n.meta = getattr(n, "meta", {}) or {}
@@ -1764,9 +1862,10 @@ def build_model_solve_network(
         "opt_status": str(status),
         "opt_termination": str(condition),
         "opt_solver": solver,
+        "opt_milp": is_milp,
         "collect_all_duals": bool(collect_all_duals),
-        "unassigned_dual_blocks": unassigned,
-        "unassigned_duals_path": None if dual_export_path is None else str(dual_export_path),
+        "duals_path": None if dual_export_path is None else str(dual_export_path),
+        "duality_residual": residual,
     })
 
     if return_model:
@@ -1823,51 +1922,6 @@ def _get_objective_value(n):
         return float(meta["objective"])
 
     raise AttributeError("Could not find objective value on network.")
-
-
-def compare_objective(n_stoch, ws_networks, probs):
-    """
-    Returns a DataFrame ready to be written to CSV.
-
-    Index:
-      scenario labels + RP + E_WS + EVPI
-
-    Columns:
-      WS_objective, probability, prob_weighted
-    """
-    probs_s = pd.Series({str(k): float(v) for k, v in probs.items()})
-    ws_s = {str(k): v for k, v in ws_networks.items()}
-
-    z_rp = _get_objective_value(n_stoch)
-
-    ws_obj = {}
-    for s, n_ws in ws_s.items():
-        if s not in probs_s.index:
-            raise KeyError(f"Scenario {s} missing from probs.")
-        ws_obj[s] = _get_objective_value(n_ws)
-
-    ws_by_scenario = pd.Series(ws_obj).sort_index()
-
-    df = pd.DataFrame({
-        "WS_objective": ws_by_scenario,
-        "probability": probs_s.reindex(ws_by_scenario.index),
-    })
-
-    df["prob_weighted"] = df["WS_objective"] * df["probability"]
-
-    E_WS = df["prob_weighted"].sum()
-    EVPI = z_rp - E_WS
-
-    summary = pd.DataFrame(
-        {
-            "WS_objective": [z_rp, E_WS, EVPI],
-        },
-        index=["RP", "E_WS", "EVPI"],
-    )
-
-    summary[["probability", "prob_weighted"]] = np.nan
-
-    return pd.concat([df, summary])
 
 
 # ---- SAVE & EXPORT RESULTS
@@ -2100,7 +2154,7 @@ def reallocate_grid_connection_capex(n, tolerance: float = 0.01):
         # p_nom (capacity) is scenario-invariant, but dispatch isn't; average
         # across scenarios as a pragmatic approximation for this
         # reporting-only reallocation (never used in the optimisation).
-        p0 = p0.groupby(level=-1, axis=1).mean()
+        p0 = p0.T.groupby(level=-1).mean().T     # groupby(axis=1) was removed in pandas 3
 
     flow = pd.DataFrame(
         {name: (p0[name] if name in p0.columns else 0.0) for name in flow_links},

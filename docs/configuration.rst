@@ -248,11 +248,13 @@ Enables multi-scenario stochastic optimisation.
        '2022': 0
        ...
      EVPI: true           # compute Expected Value of Perfect Information
+     VSS: false           # compute the Value of the Stochastic Solution
 
 When ``stochastic: true``, input data is downloaded for **all scenario years**
 in parallel (one Snakemake job per year) before building the coupled network.
-``EVPI: true`` adds one deterministic solve per scenario to compute the EVPI;
-automatically disabled when ``stochastic: false``.
+``EVPI: true`` adds one deterministic solve per scenario; ``VSS: true`` adds
+one expected-value solve and one evaluation per scenario. Both are disabled
+when ``stochastic: false``; see :ref:`guide-stochastic`.
 
 .. important::
    ``scenarios``, ``CO2_cost_s`` and ``CO2_cost_ref_year_s`` are replaced
@@ -363,9 +365,11 @@ optimization
    optimization:
      solver: 'gurobi'                  # 'gurobi' | 'highs'
      solver_profile: 'gurobi-barrier-fast'  # preset from scripts/solver_profiles.py
-     collect_all_duals: true           # save dual variables for shadow price analysis
+     collect_all_duals: true           # all duals to the network (mu_*) and to duals/ (see outputs)
      return_model: true                # return Linopy model object after solving
      overrides: null                   # optional raw solver parameters (dict)
+     mip_gap: 0.005                    # MILP only: stop at this relative gap
+     mip_time_limit: 3600              # s, MILP only: stop and keep the best solution
      zero_threshold_MW: 0.01           # MW — components built below this are zeroed out
 
 Solver profiles are defined in ``scripts/solver_profiles.py``.
@@ -374,6 +378,14 @@ Common Gurobi profiles: ``gurobi-barrier-fast``, ``gurobi-simplex``.
 whose ``p_nom_opt`` (or ``e_nom_opt``) is strictly below this value is treated
 as "not built" — its optimal capacity and result time series are zeroed before
 export.
+
+``mip_gap`` and ``mip_time_limit`` apply only when the model has integer
+variables, that is when a technology is ``committable``. An LP ignores both and
+solves to optimality. The defaults stop a MILP at a 0.5 % gap or after one hour,
+whichever comes first. At the time limit the network keeps the best solution
+found, and the run warns that it may not be optimal. Set either to ``null`` for
+the solver default. A value in ``overrides`` (``MIPGap``, ``TimeLimit``) takes
+precedence. In rolling horizon both apply to each window.
 
 .. _config-economics:
 
@@ -595,21 +607,41 @@ binary dispatch) for a technology.
 .. code-block:: yaml
 
    biogas engine:
-     committable: true   # activate unit commitment (dispatch only)
-     min load: 0.4       # minimum load fraction when online (p_min_pu)
+     committable: true   # activate unit commitment
+     min load: 0.4       # minimum load fraction while on (p_min_pu)
 
-**Current GreenBubble behaviour**
+**Capacity expansion**
 
-In ``prepare_network.py``, ``committable`` is only activated when
-``expansion: false``, i.e. for fixed-capacity brownfield assets.  When a
-technology is extendable (``expansion: true``), the capacity expansion solve
-runs as a pure LP regardless of the ``committable`` flag.
+``committable: true`` applies to fixed and to extendable technologies. For an
+extendable one PyPSA sizes the plant and decides its on/off state together,
+with a big-M MILP formulation (see the
+`PyPSA committable-extendable example <https://docs.pypsa.org/latest/examples/committable-extendable/>`_).
+The problem becomes a MILP: solves take longer, and Gurobi is the better
+choice.
 
-This is a deliberate choice to keep the investment problem fast and compatible
-with stochastic mode.  PyPSA itself *does* support committable + extendable
-simultaneously in deterministic capacity expansion via a big-M MILP
-formulation — see the
-`PyPSA committable-extendable example <https://docs.pypsa.org/latest/examples/committable-extendable/>`_.
+**Minimum load**
+
+``min load`` applies only to committable technologies: while on, the plant
+runs at or above it, and it may switch off. For a technology with
+``committable: false``, ``p_min_pu`` stays 0. Otherwise the LP would force it
+to run at ``min load`` in every snapshot.
+
+**Why not linearized unit commitment**
+
+PyPSA also offers a linear relaxation, ``linearized_unit_commitment=True``.
+It keeps the problem an LP, but GreenBubble does not use it, because it does
+not enforce ``min load`` here:
+
+* The on/off status becomes a continuous share of the plant that is online.
+  The solver sets this share to the current output, so ``min load`` never
+  binds. Without start-up costs, which GreenBubble does not set, the result
+  equals a run without unit commitment.
+* For an extendable plant the big-M constraints lose their effect once the
+  status is continuous. The result equals a run without unit commitment even
+  with start-up costs.
+
+A small test with Gurobi confirmed both cases, deterministic and stochastic.
+To make ``min load`` bind, set ``committable: true`` and solve the MILP.
 
 **Committable in rolling horizon**
 
@@ -619,8 +651,11 @@ re-activates ``committable=True`` for any technology that has it set in
 
 **Stochastic mode**
 
-``committable: true`` is incompatible with stochastic mode, the multi-scenario
-LP requires a pure LP (no binary variables).  See :ref:`guide-stochastic`.
+Unit commitment works in stochastic mode from PyPSA 1.4. Capacities are shared
+across scenarios; on/off decisions are made per scenario. The MILP grows with
+the number of scenarios. For EVPI, set a MIP gap well below the EVPI you
+expect, for example ``optimization.mip_gap: 1e-4``. See
+:ref:`guide-stochastic`.
 
 ----
 
