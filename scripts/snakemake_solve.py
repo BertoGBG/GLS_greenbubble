@@ -42,7 +42,6 @@ network_name = snakemake.wildcards.network
 
 # ---- Load pre-built network and supporting data
 n = pypsa.Network(snakemake.input.network)
-#n.set_snapshots(n.snapshots[:7*24])
 
 with open(snakemake.input.comp_alloc, "rb") as fh:
     _alloc_payload = pickle.load(fh)

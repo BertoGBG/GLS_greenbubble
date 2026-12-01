@@ -2436,7 +2436,9 @@ def set_snapshot_weightings(n) -> float:
     correctly.  Returns the step in hours.
     """
     h = snapshot_step_hours(n.snapshots)
+    n.snapshot_weightings = n.snapshot_weightings.astype(float)
     n.snapshot_weightings.loc[:, :] = h
+
     return h
 
 def scale_ramp_limits(n, step_hours: float = None) -> None:

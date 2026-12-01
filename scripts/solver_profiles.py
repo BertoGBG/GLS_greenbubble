@@ -24,7 +24,6 @@ GUROBI_PROFILES = {
         "Crossover": -1,      # auto (recommended unless you have a reason) :contentReference[oaicite:3]{index=3}
         "BarConvTol": 1e-8,
         "Seed": 123,
-        "MemLimit": 10,
     },
 
     #
@@ -49,8 +48,6 @@ GUROBI_PROFILES = {
         "Seed": 123,
         "AggFill": 0,
         "PreDual": 0,
-        "DualReductions": 0,
-        "MemLimit": 12
     },
 
 }
