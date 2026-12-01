@@ -40,6 +40,7 @@ import time
 import reverse_geocoder as rg
 import warnings
 import pypsa
+import re
 
 
 def assert_stochastic_schema_consistent(n: "pypsa.Network", where: str = "") -> None:
@@ -100,7 +101,7 @@ def assert_stochastic_schema_consistent(n: "pypsa.Network", where: str = "") -> 
 
 
 # -------NETWORK ----
-def build_snapshots(year: int):
+def build_snapshots(year: int, freq: str = "1h"):
     """Build the UTC-naive hourly snapshot index for a calendar year.
 
     Leap days (Feb 29) are dropped so that all years share the same
@@ -113,8 +114,8 @@ def build_snapshots(year: int):
 
     Returns
     -------
-    hours : pandas.DatetimeIndex
-        Hourly, tz-naive index from ``{year}-01-01 00:00`` to
+    snapshots : pandas.DatetimeIndex
+        given freq, tz-naive index from ``{year}-01-01 00:00`` to
         ``{year}-12-31 23:00`` (inclusive), with Feb 29 removed for
         leap years.
     start : str
@@ -122,18 +123,29 @@ def build_snapshots(year: int):
     end : str
         ISO end string ``"{year+1}-01-01 00:00"`` (exclusive upper bound).
     """
+    step = pd.Timedelta(freq)
+    # Must be an integer multiple of 15 min
+    if step % pd.Timedelta("15min") != pd.Timedelta(0):
+        raise ValueError(
+            f"freq={freq!r} must be a multiple of 15 minutes."
+        )
+    # Must divide evenly into 24 h
+    if pd.Timedelta("24h") % step != pd.Timedelta(0):
+        raise ValueError(
+            f"freq={freq!r} must divide evenly into 24 hours."
+        )
+
     start = f"{year}-01-01 00:00"
-    end   = f"{year+1}-01-01 00:00"
+    end = f"{year+1}-01-01 00:00"
 
-    # tz-naive hourly index; end is excluded
-    hours = pd.date_range(start, end, freq="h", inclusive="left")
+    snapshots = pd.date_range(start, end, freq=freq, inclusive="left")
 
-    # optional: drop Feb 29 if your inputs don't have it
     if calendar.isleap(year):
-        hours = hours[~((hours.month == 2) & (hours.day == 29))]
+        snapshots = snapshots[
+            ~((snapshots.month == 2) & (snapshots.day == 29))
+        ]
 
-    return hours, start, end
-
+    return snapshots, start, end
 
 def add_el_grid_import_RFNBOs(inputs_dict, rfnbos_dict):
     """
@@ -610,12 +622,28 @@ def add_technology_cost(tech_costs, other_tech_costs):
     return tech_costs
 
 
+def _net_tariff_values(ts, tariffs_dict):
+    """Grid net tariff for tz-naive local timestamps *ts* (vectorised, any resolution)."""
+    month, wd, hr = ts.month, ts.weekday, ts.hour
+    summer = (month >= 4) & (month <= 9)          # 1 Apr 00:00 - 1 Oct 00:00
+    weekend = wd >= 5
+    low, high, peak = (tariffs_dict["el_net_tariff_low"],
+                       tariffs_dict["el_net_tariff_high"],
+                       tariffs_dict["el_net_tariff_peak"])
+    t = np.full(len(ts), float(low))
+    t[~summer & weekend & (hr >= 7)] = high                          # winter weekend 07-24
+    t[~summer & ~weekend & (hr >= 7) & (hr <= 21)] = peak            # winter weekday 07-22
+    t[~summer & ~weekend & (hr >= 22)] = high                        # winter weekday 22-24
+    t[summer & ~weekend & (hr >= 7)] = high                          # summer weekday 07-24
+    return t
+
+
 def build_electricity_grid_price_w_tariff(Elspotprices, En_price_year, tariffs_dict):
     """this function creates the Electricity grid price including the all the tariffs
     Note that CO2 tax is added separately
     Tariff system valid for customer conected to 60kV grid via a 60/10kV transformer
     Tariff system in place from 2025"""
-
+ 
     # for tariff reference check the parameter file
     # Grid tariff are based on hour of the day, day of the week and season:
     # high tariff in summer + weekdays + 06:00 to 24.00
@@ -623,66 +651,23 @@ def build_electricity_grid_price_w_tariff(Elspotprices, En_price_year, tariffs_d
     # high tariff in winter + weekdays + 21:00 to 24.00
     # peak tariff in winter + weekdays + 06:00 to 21.00
     # Low tariff the rest of the time
-
-    summer_start = str(En_price_year) + '-04-01 00:00'  # '2019-04-01 00:00:00+00:00' # Monday
-    summer_end = str(En_price_year) + '-10-01 00:00'  # '2019-10-01 00:00:00+00:00'
-    start_date = str(En_price_year) + '-01-01 00:00'
-    end_date = str(En_price_year) + '-12-31 23:00'
-    winter_1 = pd.date_range(start_date , summer_start , freq='h')
-    winter_1 = winter_1.drop(winter_1[-1])
-    winter_2 = pd.date_range(summer_end , end_date, freq='h')
-    winter_2 = winter_2.drop(winter_2[-1])
-    winter = winter_1.append(winter_2)
-    winter = winter[~((winter.month == 2) & (winter.day == 29))]
-    summer = pd.date_range(summer_start, summer_end, freq='h')
-    summer = summer.drop(summer[-1])
-
-    peak_weekday = range(1, 6)
-    peak_hours = range(7, 21 + 1)
-    high_hours_weekday_winter = range(22, 24 + 1)
-    high_hours_weekend_winter = range(7, 24 + 1)
-    high_hours_weekday_summer = range(7, 24 + 1)
-
-    # set the tariff in every hour equal to low and che
-    el_grid_price = Elspotprices + tariffs_dict['el_transmission_tariff'] + tariffs_dict['el_system_tariff']  + tariffs_dict['el_afgift']
+    #
+    # Works at any snapshot resolution: the net tariff is evaluated per
+    # quarter-hour and averaged over the quarter-hours inside each step (equal to
+    # the hourly value for steps of 1 h or less).  En_price_year is kept for
+    # backwards compatibility and is not used.
+    idx = pd.DatetimeIndex(Elspotprices.index)
+    step = idx[1] - idx[0]
+    m = max(int(step / pd.Timedelta(minutes=15)), 1)          # quarter-hours per step
+    sub = pd.DatetimeIndex(
+        (idx.values[:, None] + (np.arange(m) * np.timedelta64(15, "m"))[None, :]).ravel())
+    net = _net_tariff_values(sub, tariffs_dict).reshape(len(idx), m).mean(axis=1)
+ 
+    el_grid_price = (Elspotprices + tariffs_dict['el_transmission_tariff']
+                     + tariffs_dict['el_system_tariff'] + tariffs_dict['el_afgift'])
+    el_grid_price = el_grid_price.add(pd.Series(net, index=Elspotprices.index), axis=0)
     el_grid_sell_price = -Elspotprices + tariffs_dict['el_tariff_sell']
-
-    # assign tariff to hours
-    for h in winter:
-        day = h.weekday()
-        hour = h.hour
-        net_tariff = 0  # Default value
-
-        if day in [5, 6]:  # weekends
-            if hour in high_hours_weekend_winter:
-                net_tariff = tariffs_dict['el_net_tariff_high']
-            else:
-                net_tariff = tariffs_dict['el_net_tariff_low']
-        elif day in range(0, 5):  # weekdays
-            if hour in peak_hours:
-                net_tariff = tariffs_dict['el_net_tariff_peak']
-            elif hour in high_hours_weekday_winter:
-                net_tariff = tariffs_dict['el_net_tariff_high']
-            else:
-                net_tariff = tariffs_dict['el_net_tariff_low']
-
-        el_grid_price.loc[h, :] = el_grid_price.loc[h, :] + net_tariff
-
-    for h in summer:
-        day = h.weekday()
-        hour = h.hour
-        net_tariff = 0  # Default value
-
-        if day in [5, 6]:  # weekends
-            net_tariff = tariffs_dict['el_net_tariff_low']
-        elif day in range(0, 5):  # weekdays
-            if hour in high_hours_weekday_summer:
-                net_tariff = tariffs_dict['el_net_tariff_high']
-            else:
-                net_tariff = tariffs_dict['el_net_tariff_low']
-
-        el_grid_price.loc[h, :] = el_grid_price.loc[h, :] + net_tariff
-
+ 
     return el_grid_price, el_grid_sell_price
 
 
@@ -784,7 +769,7 @@ def add_market_import_fallback(n, targets_dict: dict, verbose=True):
             n.add("Carrier", car)
 
     def uniform_load_series(annual_mwh: float) -> pd.Series:
-        return pd.Series(annual_mwh / len(n.snapshots), index=n.snapshots)
+        return pd.Series(annual_mwh / n.snapshot_weightings.objective.sum(), index=n.snapshots)
 
     for s in specs:
         bus, load_name, car = s["bus"], s["load"], s["carrier"]
@@ -1940,16 +1925,29 @@ def _get_objective_value(n):
 
 
 # ---- SAVE & EXPORT RESULTS
-def file_name_network(n, n_flags, run_name, inputs_dict, targets_dict, En_price_year, stochastic, resolution=False):
+def resolution_label(resolution) -> str:
+    """Canonical label for the model time step: '15min', '1h', '3h'. Empty/None/False -> '1h'.
+    NOTE: keep identical copy in Snakefile and scripts/helpers.py. defined twice
+    as to avoid importing the helpers script."""
+    if not resolution:
+        return "1h"
+    m = re.fullmatch(r"\s*(\d+)\s*(min|h)\s*", str(resolution))
+    if not m:
+        raise ValueError(f"Invalid resolution {resolution!r}: use e.g. '15min', '1h', '3h'.")
+    minutes = int(m[1]) * (60 if m[2] == "h" else 1)
+    return f"{minutes // 60}h" if minutes % 60 == 0 else f"{minutes}min"
+
+def file_name_network(n, n_flags, run_name, inputs_dict, targets_dict, En_price_year, stochastic, resolution=None):
     """Return the output network name: {run_name}_{year}_{det|stc}_{res}.
 
     Mirrors build_network_name() in Snakefile.  The full configuration is
     stored inside the network .nc file so encoding it in the path is not
     required, and keeping names short avoids Windows' 260-char path limit.
     """
+    
     year = int(En_price_year)
     stch = "stc" if stochastic else "det"
-    res  = resolution if resolution else "1h"
+    res = resolution_label(resolution)
     return f"{run_name}_{year}_{stch}_{res}"
 
 
@@ -2422,80 +2420,62 @@ def unscale_stochastic_duals(n):
     n.buses_t.marginal_price = mp.div(w.reindex(scen).to_numpy(), axis=1)
 
 
-def resample_network(n, resolution):
-    """Resample all time-varying network data to a coarser time resolution.
+# --- replacements for resample_network
+def snapshot_step_hours(snapshots) -> float:
+    """Length of one snapshot in hours (time level only for MultiIndex/stochastic snapshots)."""
+    idx = (snapshots.get_level_values(-1).unique()
+           if isinstance(snapshots, pd.MultiIndex) else pd.DatetimeIndex(snapshots))
+    if len(idx) < 2:
+        return 1.0
+    return float((idx[1] - idx[0]) / pd.Timedelta(hours=1))
 
-    Args:
-        n: PyPSA network with hourly snapshots.
-        resolution: pandas offset string, e.g. ``"4h"``, ``"8h"``, ``"24h"``.
-                    ``False`` / ``None`` → return ``n`` unchanged.
-
-    Returns:
-        The same network object with snapshots and time-series resampled in-place.
-
-    Raises:
-        NotImplementedError: if ``resolution`` implies sub-hourly intervals.
+def set_snapshot_weightings(n) -> float:
+    """Set the objective/stores/generators weightings to the step length in hours.
+    With it a 15-min step weighs 0.25 h, so annual energy and cost
+    totals still add up to 8 760 h, and per-hour standing losses are applied
+    correctly.  Returns the step in hours.
     """
-    import warnings
+    h = snapshot_step_hours(n.snapshots)
+    n.snapshot_weightings = n.snapshot_weightings.astype(float)
+    n.snapshot_weightings.loc[:, :] = h
 
-    if not resolution:
-        return n
+    return h
 
-    offset = str(resolution)
+def scale_ramp_limits(n, step_hours: float = None) -> None:
+    """Convert ramp TIMES from n_config into PyPSA ramp limits.
 
-    # Guard against sub-hourly upsampling
-    nanos = pd.tseries.frequencies.to_offset(offset).nanos
-    freq_hours = nanos / 3_600_000_000_000
-    if freq_hours < 1.0:
-        raise NotImplementedError(
-            f"Sub-hourly resolution '{resolution}' requires upsampling of input data"
-            " — not yet implemented."
-        )
-
-    # Stochastic mode warning
-    from scripts import config as c
-    if c.stochastic.get("stochastic", False):
-        warnings.warn(
-            f"temporal resolution='{resolution}' with stochastic mode: all scenarios "
-            "are resampled independently. Inter-scenario correlations at sub-period "
-            "level are lost. Results are approximate.",
-            UserWarning,
-            stacklevel=2,
-        )
-
-    # Resample snapshot weightings (sum over interval → correct annual totals)
-    new_w = n.snapshot_weightings.resample(offset).sum()
-    new_w = new_w[new_w["objective"] > 0]  # drop zero-weight edge periods if any
-
-    # Resample all time-varying component attributes
-    for attr_dict_name in [
-        "generators_t", "links_t", "loads_t",
-        "stores_t", "storage_units_t", "buses_t",
-    ]:
-        pnl = getattr(n, attr_dict_name)
-        for attr, df in list(pnl.items()):
-            if df.empty:
-                continue
-            if attr_dict_name == "stores_t" and attr == "e_max_pu":
-                pnl[attr] = df.resample(offset).min()   # conservative upper bound
-            elif attr_dict_name == "stores_t" and attr == "e_min_pu":
-                pnl[attr] = df.resample(offset).max()   # conservative lower bound
-            else:
-                pnl[attr] = df.resample(offset).mean()  # prices, CFs, demands
-
-    n.set_snapshots(new_w.index)
-    n.snapshot_weightings = new_w
-
-    # PyPSA applies ramp limits per snapshot as a share of p_nom; n_config gives
-    # them per hour. Scale them to the new snapshot length. A limit of 1 or more
-    # cannot bind and is dropped (NaN = no ramp constraint).
+    n_config gives, per component, the hours it takes to ramp from 0 to 100 % of p_nom
+    (0.25 = 15 min).  PyPSA wants the share of p_nom per snapshot:  limit = step / ramp_time.
+    A ramp time <= the step (or <= 0 / blank) cannot bind -> NaN = no constraint.
+    Call ONCE, after the components are added and the snapshots are set.
+    """
+    if n.meta.get("ramp_limits_scaled"):
+        raise RuntimeError("scale_ramp_limits was already applied to this network")
+    h = step_hours if step_hours is not None else snapshot_step_hours(n.snapshots)
     for comp in ("generators", "links"):
         df = getattr(n, comp)
         for attr in ("ramp_limit_up", "ramp_limit_down"):
             if attr in df.columns:
-                scaled = df[attr] * freq_hours
-                df[attr] = scaled.where(scaled < 1)
-    return n
+                t = df[attr].astype(float)
+                limit = h / t.where(t > 0)            # NaN for blank or <= 0
+                df[attr] = limit.where(limit < 1)     # >= 1 can never bind -> NaN
+    n.meta["ramp_limits_scaled"] = True
+
+# def scale_ramp_limits(n, step_hours: float = None) -> None:
+#     """Convert ramp limits given per 15min (n_config) to per snapshot.
+#     PyPSA applies ramp_limit_up/down per snapshot as a share of p_nom.
+#     A limit of 1 or more cannot bind and is dropped (NaN = no ramp constraint).
+#     Call ONCE, after the components are added and the snapshots are set.
+#     """
+#     h = step_hours if step_hours is not None else snapshot_step_hours(n.snapshots)
+#     if h == 0.25:
+#         return
+#     for comp in ("generators", "links"):
+#         df = getattr(n, comp)
+#         for attr in ("ramp_limit_up", "ramp_limit_down"):
+#             if attr in df.columns:
+#                 scaled = df[attr] * h / 0.25
+#                 df[attr] = scaled.where(scaled < 1)
 
 
 def dump_params_module(module, dst_folder, filename="params.yaml",
