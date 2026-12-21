@@ -1080,7 +1080,8 @@ def add_external_grids(network, inputs_dict, n_options):
                         "DH grid sell",
                         bus="DH grid",
                         e_nom_extendable=True,
-                        e_nom_max=float(dh.sum()),
+                        # MWh per year: weight each snapshot by its duration
+                        e_nom_max=float((dh * network.snapshot_weightings["stores"]).sum()),
                         e_cyclic=False)
 
     # --- record newly added components ---

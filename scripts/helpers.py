@@ -147,6 +147,17 @@ def build_snapshots(year: int, freq: str = "1h"):
 
     return snapshots, start, end
 
+def rfnbo_grid_allowed(values, rfnbos_dict):
+    """1.0 where grid electricity counts as renewable under the RFNBO rule, else 0.0.
+
+    ``values`` are spot prices (limit ``price``) or grid emission factors
+    (limit ``emissions``).  Missing values count as not allowed.
+    """
+    limit = rfnbos_dict.get("limit", "unlimited")
+    thr = rfnbos_dict["price_threshold" if limit == "price" else "emission_threshold"]
+    return (values <= thr).astype(float)
+
+
 def add_el_grid_import_RFNBOs(inputs_dict, rfnbos_dict):
     """
     Return a 1-col DataFrame (0/1) limiting grid electricity for RFNBO compliance.
@@ -154,6 +165,11 @@ def add_el_grid_import_RFNBOs(inputs_dict, rfnbos_dict):
     inputs_dict must contain:
       - "Elspotprices": pd.Series or 1-col DataFrame
       - "CO2_emiss_El": pd.Series or 1-col DataFrame
+    and may contain:
+      - "RFNBO_grid_share": share of each snapshot in which grid import is
+        allowed, with the threshold applied at the data's native resolution
+        (see ``preprocessing.rfnbo_grid_share``).  Without it, the threshold is
+        applied to the snapshot averages.
     """
 
     Elspotprices   = inputs_dict["Elspotprices"]            # DataFrame
@@ -166,15 +182,12 @@ def add_el_grid_import_RFNBOs(inputs_dict, rfnbos_dict):
     if limit == "unlimited":
         p_max_pu = pd.Series(1.0, index=idx)
 
-    elif limit == "price":
-        thr = rfnbos_dict["price_threshold"]
-        p_max_pu = (Elspotprices <= thr).astype(float).fillna(0.0)
-        p_max_pu = p_max_pu.iloc[:,0]
-
-    elif limit == "emissions":
-        thr = rfnbos_dict["emission_threshold"]
-        p_max_pu = (CO2_emiss_El <= thr).astype(float).fillna(0.0)
-        p_max_pu = p_max_pu.iloc[:,0]
+    elif limit in ("price", "emissions"):
+        share = inputs_dict.get("RFNBO_grid_share")
+        if share is None:
+            share = rfnbo_grid_allowed(Elspotprices if limit == "price" else CO2_emiss_El,
+                                       rfnbos_dict)
+        p_max_pu = share.iloc[:, 0] if isinstance(share, pd.DataFrame) else share
 
     elif limit == "disconnected" :
         p_max_pu = pd.Series(0.0, index=idx)

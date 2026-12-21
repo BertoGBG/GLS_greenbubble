@@ -49,7 +49,9 @@ from scripts.config import (En_price_year,
                             EUR_to_DKK,
                             latitude,
                             longitude,
+                            rfnbos_dict,
                             )
+from scripts.helpers import rfnbo_grid_allowed
 
 # ── Demand profiles ─────────────────────────────────────────────────────────
 # Year-agnostic seasonal demand profiles live here (not in Inputs_{year}/).
@@ -172,7 +174,7 @@ def _file_local_year(df, tz) -> int:
     return df.index[len(df) // 2].tz_convert(tz).year
 
 
-def _load_native(path, snapshots, year_agnostic: bool = False):
+def _load_native(path, snapshots, year_agnostic: bool = False, transform=None):
     """Read one native-resolution CSV and return it on the model snapshots.
 
     Steps: read -> :func:`to_resolution` over the model year -> drop Feb 29 ->
@@ -186,9 +188,14 @@ def _load_native(path, snapshots, year_agnostic: bool = False):
     year_agnostic : bool
         ``True`` for profiles that are not tied to the model year (DH, built
         from 2019 weather): the file's own first 365 days are used as the period.
+    transform : callable, optional
+        Applied to the native-resolution frame before resampling, e.g. a
+        0/1 threshold, so that its average gives a share per snapshot.
     """
     tz = _local_tz()
     df = _read_native_csv(path)
+    if transform is not None:
+        df = transform(df)
     step_min = int(_step_of(snapshots) / pd.Timedelta(minutes=1))
     if year_agnostic:
         start_utc = df.index[0]
@@ -541,6 +548,22 @@ def load_input_data():
     DH_external_demand = _load_native(p.DH_external_demand_input_file, hours, year_agnostic=True)  # MW
 
     return GL_inputs, GL_eff, Elspotprices, CO2_emiss_El, CF_wind, CF_solar, NG_price_year, DH_external_demand
+
+
+def rfnbo_grid_share(snapshots, rules=None):
+    """Share of each snapshot in which RFNBO grid import is allowed.
+
+    The price or emission threshold is applied at the data's native resolution
+    and the 0/1 result is then averaged to the model step.  At 8 h, a step with
+    three allowed hours gets 3/8, instead of a yes/no on the 8 h average.
+    Returns None for the ``unlimited`` and ``disconnected`` rules.
+    """
+    rules = rfnbos_dict if rules is None else rules
+    limit = rules.get("limit", "unlimited")
+    if limit not in ("price", "emissions"):
+        return None
+    path = p.El_price_input_file if limit == "price" else p.CO2emis_input_file
+    return _load_native(path, snapshots, transform=lambda df: rfnbo_grid_allowed(df, rules))
 
 
 # ---- DEMANDS for H2, MeOH and El_DK1_GLS
@@ -1402,6 +1425,7 @@ def prepare_all_inputs(targets_dict: dict, CO2_cost: float,
         'GL_eff':                  GL_eff,
         'Elspotprices':            Elspotprices,
         'CO2_emiss_El':            CO2_emiss_El,
+        'RFNBO_grid_share':        rfnbo_grid_share(p.hours_in_period),
         'CH4_demand':              CH4_demand,
         'CH4_store_e_nom_max':     demands['CH4_e_nom_max'],
         'CF_wind':                 CF_wind,
