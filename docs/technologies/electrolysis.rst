@@ -50,7 +50,8 @@ low-temperature routes.  Whether that trade is worth making depends on what else
 the site wants MT heat, which is exactly the kind of question the symbiosis network
 exists to answer.  ``AEC`` and ``PEMEC`` instead *reject* waste heat to ``Heat LT``.
 
-All three share ramp limits of 0.9 /h, a 15 % minimum load, and
+All three share the same ramp time (hours to ramp from 0 to 100 % of
+capacity, set in ``n_config``), a 15 % minimum load, and
 ``committable: false`` by default. The minimum load applies only when
 ``committable: true``.  Efficiency is fixed — there is no part-load curve, and
 an improved part-load model is still planned.

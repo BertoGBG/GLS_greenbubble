@@ -19,8 +19,9 @@ Agent: ``n_flags.meoh``. Consumes hydrogen, CO₂ and biogas from the shared bus
 
 
 CO₂ hydrogenation to methanol (``methanolisation``): CO₂ + H₂ → MeOH + H₂O.
-Modelled as a multi-input ``Link`` with ramp limits (8 %/h) and minimum
-load (15 %). The link draws net steam from Heat MT and rejects condenser heat to Heat LT.
+Modelled as a multi-input ``Link`` with a ramp limit (time to ramp from 0
+to 100 % of capacity, set in ``n_config``) and a minimum load that applies
+only when ``committable: true``. The link draws net steam from Heat MT and rejects condenser heat to Heat LT.
 
 All coefficients come from DEA sheet 98, "Methanol from hydrogen", per MWh of methanol:
 hydrogen 1.1578 MWh, CO₂ 0.2533 t, electricity 0.0181 MWh without feed compression,

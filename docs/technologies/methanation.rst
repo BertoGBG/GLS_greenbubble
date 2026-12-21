@@ -21,13 +21,18 @@ Two technology pathways are available.  Both convert H₂ + CO₂ (or H₂ +
 biogas) into synthetic methane:
 
 **Catalytic methanation** (``methanation CO2``, ``methanation biogas``)
-  — Sabatier reaction.  Strict ramp limits (8 %/h) and minimum load (40 %)
-  reflect the thermal inertia of the catalyst bed.
+  — Sabatier reaction.  A long ramp time and a minimum load (applied only
+  when ``committable: true``) reflect the thermal inertia of the catalyst bed.
 
 **Biomethanation** (``biomethanation CO2``, ``biomethanation``)
   — Biological hydrogenotrophic process (trickle-bed reactor).
-  Faster ramp response than catalytic (ramp limit 100 %/h); no minimum load
+  Much shorter ramp time than catalytic methanation; no minimum load
   constraint in the default configuration.
+
+Ramp limits are set in ``n_config`` as the time in hours to ramp from 0 to
+100 % of capacity (values in ``config/n_config.default.yaml``). They are
+converted to the model time step at build time, so they hold at any
+resolution (see :ref:`guide-temporal-resolution`).
 
 Both are modelled as ``Link`` components.  The feed can be CO₂ (from the
 CO₂ distribution bus) or raw biogas (from the biogas bus).

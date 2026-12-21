@@ -48,25 +48,25 @@ biogas engine:
 
 biomethanation: # (bus0 unit: MW H2)
   <<: *base
-  ramp limit up: 1 # % of total power capacity per hour
-  ramp limit down: 1 # % of total power capacity per hour
+  ramp limit up: 1 # hours to ramp from 0 to 100 % of p_nom
+  ramp limit down: 1 # hours to ramp from 0 to 100 % of p_nom
 
 biomethanation CO2: # (bus0 unit: MW H2)
   <<: *base
-  ramp limit up: 1 # % of total power capacity per hour
-  ramp limit down: 1 # % of total power capacity per hour
+  ramp limit up: 1 # hours to ramp from 0 to 100 % of p_nom
+  ramp limit down: 1 # hours to ramp from 0 to 100 % of p_nom
 
 methanation biogas: # (bus0 unit: MW H2)
   <<: *base
-  ramp limit up: 0.08 # % of total power capacity per hour
-  ramp limit down: 0.08 # % of total power capacity per hour
+  ramp limit up: 12.5 # hours to ramp from 0 to 100 % of p_nom
+  ramp limit down: 12.5 # hours to ramp from 0 to 100 % of p_nom
   min load: 0.4 # % of max power capacity that must run (otherwise shut-off)
   committable : false # -> only for initial capacity or RH
 
 methanation CO2: # (bus0 unit: MW H2)
   <<: *base
-  ramp limit up: 0.08 # % of total power capacity per hour
-  ramp limit down: 0.08 # % of total power capacity per hour
+  ramp limit up: 12.5 # hours to ramp from 0 to 100 % of p_nom
+  ramp limit down: 12.5 # hours to ramp from 0 to 100 % of p_nom
   min load: 0.4 # % of max power capacity that must run (otherwise shut-off)
   committable : false # -> only for initial capacity or RH
 
@@ -103,24 +103,24 @@ El boiler:
 AEC: # (bus0 unit: MW el )
   <<: *base
   cost factor: 1      # according to IEA (last pypsa-eur inputs)
-  ramp limit up: 0.9 # % of total power capacity per hour
-  ramp limit down: 0.9 # % of total power capacity per hour
+  ramp limit up: 1.11 # hours to ramp from 0 to 100 % of p_nom
+  ramp limit down: 1.11 # hours to ramp from 0 to 100 % of p_nom
   min load: 0.15 # % of max power capacity that must run (otherwise shut-off)
   committable : false # -> only for initial capacity or RH
 
 PEMEC: # (bus0 unit: MW el )
   <<: *base
   cost factor: 1
-  ramp limit up: 0.9 # % of total power capacity per hour
-  ramp limit down: 0.9 # % of total power capacity per hour
+  ramp limit up: 1.11 # hours to ramp from 0 to 100 % of p_nom
+  ramp limit down: 1.11 # hours to ramp from 0 to 100 % of p_nom
   min load: 0.15 # % of max power capacity that must run (otherwise shut-off)
   committable : false # -> only for initial capacity or RH
 
 SOEC: # (bus0 unit: MW el )
   <<: *base
   cost factor: 1
-  ramp limit up: 0.9 # % of total power capacity per hour
-  ramp limit down: 0.9 # % of total power capacity per hour
+  ramp limit up: 1.11 # hours to ramp from 0 to 100 % of p_nom
+  ramp limit down: 1.11 # hours to ramp from 0 to 100 % of p_nom
   min load: 0.15 # % of max power capacity that must run (otherwise shut-off)
   committable : false # -> only for initial capacity or RH
 # --
@@ -130,8 +130,8 @@ DH heat exchanger:
 
 #eSMR meoh: # TODO add to the model
 #  <<: *base
-#  ramp limit up: 0.08 # % of total power capacity per hour
-#  ramp limit down: 0.08 # % of total power capacity per hour
+#  ramp limit up: 12.5 # hours to ramp from 0 to 100 % of p_nom
+#  ramp limit down: 12.5 # hours to ramp from 0 to 100 % of p_nom
 #  min load: 0.15 # % of max power capacity that must run (otherwise shut-off)
 #  expansion : false # KEEP false
 #  initial capacity : 0 # KEEP 0
@@ -159,8 +159,8 @@ heat pump:
 
 methanolisation: # (bus0 unit: t/h CO2)
   <<: *base
-  ramp limit up: 0.08 # % of total power capacity per hour
-  ramp limit down: 0.08 # % of total power capacity per hour
+  ramp limit up: 12.5 # hours to ramp from 0 to 100 % of p_nom
+  ramp limit down: 12.5 # hours to ramp from 0 to 100 % of p_nom
   min load: 0.15 # % of max power capacity that must run (otherwise shut-off)
   committable : false # -> only for initial capacity or RH
 

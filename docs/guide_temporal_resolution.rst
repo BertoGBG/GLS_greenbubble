@@ -6,30 +6,38 @@
 Temporal Resolution
 ===================
 
-By default GreenBubble runs at **1-hour resolution** over a full year
-(8 760 snapshots).  For exploratory runs, sensitivity studies, or when using
-the open-source HiGHS solver, reducing the time resolution can cut solve times
-significantly with acceptable accuracy trade-offs.
+GreenBubble models a full year at a configurable time step, from 15 minutes
+(35 040 snapshots) to a day (365). The default configuration uses the step
+set in ``config/config.default.yaml``. For exploratory runs, sensitivity
+studies, or when using the open-source HiGHS solver, a coarser step can cut
+solve times significantly with acceptable accuracy trade-offs.
 
 ---
 
 How it works
 ------------
 
-When ``clustering.temporal.resolution`` is set to a pandas offset string
-(e.g. ``"4h"``), :func:`scripts.helpers.resample_network` is called at the end
-of :func:`scripts.prepare_network.build_network` before the network is written
-to disk.  All time-varying data are resampled in one step:
+``clustering.temporal.resolution`` sets the model time step. It must be a
+multiple of 15 minutes that divides a day (``"15min"``, ``"30min"``, ``"1h"``,
+``"4h"``, ``"8h"``, ``"24h"``, ...); ``false`` means ``"1h"``. The network is
+built directly at that step:
 
-- **Prices, capacity factors, demands** → arithmetic mean over the interval.
-- **Store bounds** (``e_max_pu``, ``e_min_pu``) → ``min`` / ``max`` over the
-  interval (conservative: the tightest constraint within the period is kept).
-- **Snapshot weightings** → sum over the interval, so multiplying by weights
-  still gives correct annual energy totals.
-- **Ramp limits** (``ramp_limit_up``, ``ramp_limit_down``) → multiplied by the
-  snapshot length in hours. ``n_config`` gives them per hour, PyPSA applies
-  them per snapshot: 0.08 /h becomes 0.64 per 8 h snapshot. A scaled limit of
-  1 or more cannot bind and is removed.
+- **Input data** (prices, capacity factors, CO\ :sub:`2` intensity, demands)
+  are stored at their native resolution (15 min, hourly, daily or monthly,
+  UTC index) and brought to the model step when loaded
+  (:func:`scripts.preprocessing.to_resolution`): held on a 15-minute grid,
+  then averaged over each step.
+- **Snapshot weightings** → the step length in hours, so annual energy and
+  cost totals add up to 8 760 h at any resolution.
+- **Ramp limits** (``ramp limit up`` / ``ramp limit down`` in ``n_config``)
+  → given as the time in hours to ramp from 0 to 100 % of capacity, and
+  converted per snapshot as ``step / ramp time``
+  (:func:`scripts.helpers.scale_ramp_limits`). A ramp time of 12.5 h gives
+  0.02 per 15-min step, 0.08 per hour and 0.64 per 8-h step. A ramp time
+  shorter than the step cannot bind and is dropped.
+- **Thresholds** (RFNBO price or emission limit) are applied at the data's
+  native resolution and then averaged, so the allowed share is the same at
+  any step.
 
 PyPSA automatically scales investment and operational costs by snapshot
 weightings, so the LP objective remains consistent regardless of resolution.
@@ -71,9 +79,13 @@ Choosing a resolution
    * - resolution
      - snapshots
      - guidance
-   * - ``false``
+   * - ``"15min"``
+     - 35 040
+     - Sub-hourly dynamics (e.g. 15-min prices from 2025, fast ramping).
+       Longest solves.
+   * - ``"1h"`` / ``false``
      - 8 760
-     - Full accuracy.  Required for final results and publication runs.
+     - Hourly accuracy.  Required for final results and publication runs.
    * - ``"4h"``
      - 2 190
      - Good balance — captures most diurnal variability; ~4× faster.
@@ -88,8 +100,8 @@ Choosing a resolution
        storage dispatch results are not reliable at this resolution.
 
 .. note::
-   Sub-hourly strings (e.g. ``"30min"``) raise ``NotImplementedError``.
-   Upsampling requires interpolating input data that is not yet implemented.
+   Sub-hourly steps (``"15min"``, ``"30min"``) are supported. A 15-minute
+   year has 35 040 snapshots, so solves take longer than at 1 hour.
 
 ---
 
@@ -98,27 +110,16 @@ Limitations
 
 **Stochastic mode**
 
-Temporal resampling and stochastic optimisation can be used together, but a
-``UserWarning`` is issued at runtime.  Each scenario year is resampled
-independently, so correlations between scenarios at the sub-period level are
-lost.  For stochastic runs where scenario co-movement matters, use full
-1-hour resolution.
+Any resolution works with stochastic optimisation. Each scenario year is
+brought to the model step on its own, so variability within a step is
+averaged out in every scenario.
 
 **Rolling horizon mode**
 
-When ``rolling_horizon.enabled: true``, the temporal resolution setting is
-ignored (a ``UserWarning`` is issued).  The RH solver loads a pre-existing
-fixed-capacity network via ``network_path`` and slides windows over its full
-hourly time series internally — resampling at the build stage would have no
-effect.
-
-A valid combined workflow is:
-
-1. Run capacity expansion with ``resolution: "4h"`` to obtain approximate
-   optimal capacities quickly.
-2. Save the resulting OPT network.
-3. Point ``rolling_horizon.network_path`` at that network and run RH at full
-   1-hour resolution for detailed dispatch analysis.
+A rolling horizon run loads the solved network at ``network_path`` and keeps
+its time resolution: ``horizon`` and ``overlap`` count snapshots of that
+network. To dispatch at a finer step than the planning run, solve the
+planning run at that step first.
 
 ---
 
@@ -137,4 +138,4 @@ See also
 
 - :ref:`config-clustering` — full config reference
 - :ref:`guide-rolling-horizon` — dispatch-only runs on a fixed network
-- :func:`scripts.helpers.resample_network` — API reference
+- :func:`scripts.preprocessing.to_resolution`, :func:`scripts.helpers.scale_ramp_limits` — API reference

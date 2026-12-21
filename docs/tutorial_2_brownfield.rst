@@ -98,8 +98,9 @@ technology in ``n_config``:
 * **Committable** (``committable: true``) — binary on/off unit commitment, for
   fixed and expandable components. It turns the problem into a MILP, so solves
   take longer.
-* **Ramp limits** (``ramp limit up`` / ``ramp limit down``) — max fractional
-  change in output per hour (e.g. ``0.9`` = 90 %/h for the electrolyser).
+* **Ramp limits** (``ramp limit up`` / ``ramp limit down``) — time in hours to
+  ramp from 0 to 100 % of capacity. The build converts it to the model time
+  step, so the same value works at 15 min, 1 h or 8 h.
 * **Minimum load** (``min load``) — fraction of capacity that must run when the
   unit is on (e.g. ``0.15`` for the electrolyser); below it the unit shuts off.
   It applies only to committable units.
