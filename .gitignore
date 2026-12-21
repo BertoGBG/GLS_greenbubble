@@ -28,3 +28,7 @@ CLAUDE.md
 
 # Sphinx build output (built locally or by Read the Docs)
 docs/_build/
+
+# PyPSA-Eur soft-link data: keep the empty folder in git, ignore its contents
+/pypsa-eur/*
+!/pypsa-eur/.gitkeep
