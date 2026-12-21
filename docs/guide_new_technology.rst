@@ -216,6 +216,10 @@ Key Rules
      - Temperatures and pressures belong in :doc:`guide_process_streams`; a bus holds exactly one state
    * - Return ``(n, new_components)`` or ``(n, empty)`` — never raise
      - Every ``add_`` function must leave the network in a feasible state
+   * - Prefer network components to custom linopy constraints; if one is
+       needed, list it in :doc:`custom_constraints`
+     - That page is the single list of rules added outside PyPSA's components.
+       ``tests/test_custom_constraints_doc.py`` fails if a constraint is missing
 
 ---
 
