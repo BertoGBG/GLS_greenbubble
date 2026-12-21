@@ -172,3 +172,14 @@ def test_explicit_k_overrides_investment_ratio():
     with pytest.raises(ValueError):
         consolidate_shared_capacity(_network([1, 0], [0, 1]), TECH_COSTS,
                                     {"bad": {"modes": ["bm", "bm CO2"], "k": {"bm CO2": 1.5}}})
+
+
+def test_mode_without_build_cost_needs_explicit_k():
+    """An existing-only mode has no build cost to read k from: ask for it in the config."""
+    n = _network([1, 0], [0, 1])
+    n.links.loc["bm CO2", "p_nom_extendable"] = False
+    with pytest.raises(ValueError, match="Set it in config.yaml"):
+        consolidate_shared_capacity(n, TECH_COSTS, GROUPS)
+    spec = consolidate_shared_capacity(
+        n, TECH_COSTS, {"biomethanation": {"modes": ["bm", "bm CO2"], "k": {"bm CO2": K_CO2}}})
+    assert spec["biomethanation"]["use"]["bm CO2"] == pytest.approx(K_CO2)

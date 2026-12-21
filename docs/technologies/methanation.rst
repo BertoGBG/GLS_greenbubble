@@ -31,3 +31,29 @@ biogas) into synthetic methane:
 
 Both are modelled as ``Link`` components.  The feed can be CO₂ (from the
 CO₂ distribution bus) or raw biogas (from the biogas bus).
+
+Shared reactor capacity
+-----------------------
+
+The CO₂ and biogas links of one pathway are two operating modes of the same
+reactor: pure CO₂ and raw biogas are the two ends of the gas composition the
+reactor can see. Both modes share one reactor capacity, which is paid once
+(``shared_capacity`` in ``config.yaml``).
+
+The reactor is sized by its inlet gas flow. In biogas mode the CH₄ in the
+biogas also flows through the reactor, so one MW of H₂ uses more reactor than
+in CO₂ mode. Each mode's reactor use per MW of H₂, :math:`k`, is the ratio of
+the two modes' capital costs, which already scale with the inlet gas flow. The
+biogas mode has :math:`k = 1` and pays the reactor; the CO₂ mode has
+:math:`k < 1` and no capital cost of its own.
+
+In every snapshot the two modes together use at most the reactor capacity:
+
+.. math::
+
+   p^{\mathrm{biogas}}_t + k \, p^{\mathrm{CO_2}}_t \;\le\; P^{\mathrm{reactor}}
+
+So a reactor run alternately in the two modes is sized for the larger use,
+not paid twice, and a mode run alone costs the same as before. The
+constraint also holds in rolling horizon runs. See :ref:`cc-shared-reactor`
+for the full definition and :ref:`config-shared-capacity` for the setting.
