@@ -35,19 +35,22 @@ All custom constraints are added in ``build_model_solve_network``
      - Same function. Per-snapshot terms are built per scenario.
        Capacity variables are first-stage and shared.
    * - Rolling horizon (``rolling_horizon``)
-     - no, by design
-     - ``optimize_with_rolling_horizon`` is called without
-       ``extra_functionality``. Capacities come fixed from the planning
-       solve, and the rolling horizon is a dispatch-only run. A rule that
-       must also hold in dispatch has to be built from network components,
-       not added here.
+     - shared reactor only
+     - Capacities come fixed from the planning solve, and the rolling
+       horizon is a dispatch-only run, so capacity constraints are not
+       added. The one exception is the per-snapshot shared reactor rule
+       (:ref:`cc-shared-reactor`): it limits hourly operation across
+       several links, which fixing the capacities does not do. It is passed
+       to ``optimize_with_rolling_horizon`` as ``extra_functionality``.
    * - Near-optimal / MGA (other branches)
      - only if re-applied
      - PyPSA's ``optimize_mga*`` does not call ``extra_functionality``.
        Each custom constraint must be re-applied in the MGA solve.
 
-Constraint names that contain ``"__"`` are exported with their duals by
-``export_constraint_duals``.
+With ``optimization.collect_all_duals: true``, the dual and right-hand side
+of every constraint, custom ones included, are written to
+``duals/duals_<name>.nc`` by ``export_all_duals``. Read them with
+``load_duals``.
 
 ---
 
@@ -75,6 +78,10 @@ Summary
      - Storage power capacity is limited relative to its energy capacity.
      - capacity
      - ``min_max_hours*``, ``ramp limit *`` (``n_config.yaml``)
+   * - ``add_shared_capacity_constraints``
+     - Operating modes of one reactor share its capacity, paid once.
+     - dispatch (per snapshot) + capacity
+     - ``shared_capacity`` (``config.yaml``)
 
 ---
 
@@ -205,33 +212,70 @@ missing. One constraint per bound, shared across scenarios.
 
 ---
 
-Planned
--------
-
 .. _cc-shared-reactor:
 
-Shared reactor capacity (methanation)
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Shared reactor capacity
+-----------------------
 
-*Not implemented yet.*
+**Function:** ``add_shared_capacity_constraints`` (``scripts/helpers.py``).
+The groups are set up at build time by ``consolidate_shared_capacity``
+(``scripts/prepare_network.py``) and stored in ``n.meta["shared_capacity"]``.
 
-**Rule.** The biogas and CO\ :sub:`2` modes of biomethanation run in one
-reactor. In every snapshot, the reactor use of both modes together is limited
-by one reactor capacity, which is paid once:
+**Why.** Some reactors are modelled as one link per operating mode.
+Biomethanation fed with biogas and fed with pure CO\ :sub:`2` are two ends
+of the gas composition one reactor can see. As separate links, each mode
+would be sized and paid on its own, so modes run alternately would pay for
+two reactors.
+
+**Reactor use.** Each mode link :math:`l` uses :math:`k_l` units of reactor
+per MW at ``bus0`` (H\ :sub:`2` input):
 
 .. math::
 
-   p^{\mathrm{CO_2}}_t + k \, p^{\mathrm{biogas}}_t \;\le\; P
-   \qquad \forall t
+   k_l = \frac{\text{investment}(l)}{\text{investment}(\text{reference})}
 
-with :math:`k = 1552/1216 = 1.276` on the e-CH\ :sub:`4` basis, from the
-technology-data investment ratio (reactor size follows inlet gas flow).
+The reference is the mode with the highest investment per MW
+(:math:`k = 1`). The investment follows the inlet gas flow, so :math:`k` is
+the ratio of inlet flows. For biomethanation, :math:`k = 1216/1552 = 0.784`
+for the CO\ :sub:`2` mode: in biogas mode the CH\ :sub:`4` in the biogas
+also flows through the reactor.
 
-This is a per-snapshot dispatch rule, so it must also hold in rolling horizon
-runs, which add no custom constraints. It is therefore planned as network
-components rather than a linopy constraint: each mode gets a port on a
-reactor bus, and one generator on that bus carries :math:`P` and the capital
-cost.
+**Payer.** The extendable mode with the highest :math:`k` pays the reactor.
+The other extendable modes get ``capital_cost = 0``.
+
+**Rule 1, reactor use** (``shared_capacity__<group>``), one row per snapshot
+and scenario:
+
+.. math::
+
+   \sum_{l} k_l \, p_{l,t} \;\le\; \sum_{c} k_c \, P_c \qquad \forall t
+
+where :math:`l` are all mode links and :math:`c` are the paying link and the
+``EXI_`` links (existing capacity). Run alternately, the reactor is sized for
+the larger mode; run together, for the sum.
+
+**Rule 2, tied sizes** (``shared_capacity_tie__<group>__<link>``), one row
+per other extendable mode:
+
+.. math::
+
+   k_l \, P_l = k_{\mathrm{payer}} \, P_{\mathrm{payer}}
+
+Each mode's capacity then shows what the reactor can do in that mode, in
+the results and when the rolling horizon fixes capacities.
+
+**Rolling horizon.** Only rule 1 is added, with the fixed capacities as
+constants. Without it, each mode could run at its own full capacity in the
+same hour, using the reactor more than once.
+
+**Reporting.** ``reallocate_shared_capacity_capex`` (called in
+``snakemake_plot.py``) splits the paying link's reactor cost over the
+extendable modes by reactor use over the year,
+:math:`\sum_t w_t k_l p_{l,t}`. The levelised cost per mode (LCOP) then
+includes its share of the reactor. This changes reporting only.
+
+**Config.** ``shared_capacity`` in ``config.yaml``
+(:ref:`config-shared-capacity`). ``shared_capacity: {}`` switches it off.
 
 ---
 
@@ -243,6 +287,6 @@ Adding a new custom constraint
 2. Call it in ``build_model_solve_network``.
 3. Use ``"__"`` in the constraint name, so its dual is exported.
 4. Add a section on this page and a row in the summary table.
-5. Rolling horizon runs do not apply it. If the rule must hold in dispatch,
-   build it from network components instead. For MGA, re-apply it in the
-   MGA solve.
+5. Rolling horizon runs add no custom constraints, except per-snapshot rules
+   that couple several components (currently only the shared reactor). For
+   MGA, re-apply it in the MGA solve.

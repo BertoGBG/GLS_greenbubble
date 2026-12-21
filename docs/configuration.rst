@@ -355,6 +355,54 @@ cannot make go to the ``unmet delivery`` generator at
 See :ref:`guide-rolling-horizon` for the full workflow, cross-year analysis,
 committable dispatch, and cost comparison outputs.
 
+.. _config-shared-capacity:
+
+shared_capacity
+^^^^^^^^^^^^^^^
+
+.. code-block:: yaml
+
+   shared_capacity:
+     biomethanation:        [biomethanation, biomethanation CO2]
+     catalytic methanation:
+       modes: [methanation biogas, methanation CO2]
+       k: {methanation CO2: 0.783}
+
+Some technologies are modelled as several links that are operating modes of
+one physical reactor. Biomethanation fed with biogas and biomethanation fed
+with pure CO\ :sub:`2` are the two ends of the gas composition the same
+reactor can see. Each group lists the ``n_config`` technologies of one
+reactor.
+
+The modes of a group share one capacity, which is paid once. A mode's
+reactor use per MW at ``bus0`` (H\ :sub:`2` input) is
+``k = investment(mode) / investment(reference)``, taken from technology
+data. The reference is the mode with the highest investment per MW, so it
+has ``k = 1``. The investment follows the inlet gas flow, so ``k`` is the
+ratio of inlet flows. For biomethanation, ``k = 1216/1552 = 0.784`` for the
+CO\ :sub:`2` mode.
+
+A group can also give ``k`` explicitly, as a dict with ``modes`` and ``k``.
+Catalytic methanation costs both modes as ``methanation biogas``, so the
+investment ratio would give ``k = 1``. Its ``k`` is set to the inlet gas flow
+ratio instead. Per volume of H\ :sub:`2`, the CO\ :sub:`2` mode takes
+1 + 0.25 volumes (H\ :sub:`2` + CO\ :sub:`2`, stoichiometry 4 : 1). The
+biogas mode also takes the CH\ :sub:`4` in the biogas: ``biogas-input`` ×
+3.0 / 9.97 = 0.347 volumes (LHV 3.0 kWh/Nm\ :sup:`3` for H\ :sub:`2`, 9.97
+for CH\ :sub:`4`). So ``k = 1.25 / 1.597 = 0.783``. The same calculation for
+biomethanation gives 0.784, the DEA value. ``k`` only applies when both modes
+are in the network; a single mode keeps its own cost.
+
+In every snapshot the modes together use at most the reactor capacity. Run
+alternately, the reactor is sized for the larger mode. Run at the same time,
+it is sized for the sum. See :ref:`cc-shared-reactor` for the constraints.
+
+Existing capacity (``initial capacity`` of each mode, ``EXI_`` links) counts
+as separate existing reactors that the modes can also share.
+
+A user ``config.yaml`` replaces the whole block. ``shared_capacity: {}``
+models every mode as its own reactor, as before this option existed.
+
 .. _config-optimization:
 
 optimization

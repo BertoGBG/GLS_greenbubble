@@ -87,6 +87,20 @@ tariffs_dict:
   NG_dso_tariff:           0.2413
   NG_tso_tariff:           0.00134
 
+# docs: https://gls-greenbubble.readthedocs.io/en/latest/configuration.html#config-shared-capacity
+# Operating modes of one physical reactor: the modes share one capacity, paid once.
+# A group is a list of n_config technologies (links) that are modes of the same
+# reactor, or a dict with `modes` and an explicit reactor use `k` per MW at bus0.
+# Without `k`, reactor use follows the investment ratio in technology data.
+# Set to {} to model every mode as its own reactor.
+shared_capacity:
+  biomethanation:        [biomethanation, biomethanation CO2]   # k from DEA: 1216/1552 = 0.784
+  catalytic methanation:
+    modes: [methanation biogas, methanation CO2]
+    # both modes are costed as 'methanation biogas'; k is the inlet gas flow
+    # ratio (H2 + CO2) / (H2 + CO2 + biogas CH4) = 1.25 / 1.597
+    k: {methanation CO2: 0.783}
+
 # docs: https://gls-greenbubble.readthedocs.io/en/latest/configuration.html#config-optimization
 optimization:
   solver:            highs          # gurobi | highs

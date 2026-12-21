@@ -47,7 +47,8 @@ _CFG_DIR = Path(__file__).resolve().parent.parent / "config"
 # (probabilities must sum to 1, and years must match across all three dicts).
 # Deep-merging them would silently mix leftover default years into the
 # user's override.
-_REPLACE_WHOLESALE_KEYS = {"scenarios", "CO2_cost_s", "CO2_cost_ref_year_s"}
+# shared_capacity: a user file replaces the default groups ({} switches the feature off)
+_REPLACE_WHOLESALE_KEYS = {"scenarios", "CO2_cost_s", "CO2_cost_ref_year_s", "shared_capacity"}
 
 
 def _deep_merge(base: dict, override: dict) -> dict:
@@ -301,6 +302,12 @@ outputs_folder           = _cfg["outputs_folder"]
 CO2_cost_ref_year        = _cfg["CO2_cost_ref_year"]
 
 rfnbos_dict              = dict(_cfg["rfnbos_dict"])
+def _shared_group(spec):
+    """A shared_capacity group: a list of modes, or {modes: [...], k: {mode: value}}."""
+    if isinstance(spec, dict):
+        return {"modes": list(spec["modes"]), "k": {m: float(v) for m, v in (spec.get("k") or {}).items()}}
+    return {"modes": list(spec), "k": {}}
+shared_capacity          = {g: _shared_group(s) for g, s in (_cfg.get("shared_capacity") or {}).items()}
 
 year_investment          = _cfg["year_investment"]
 _ap_raw                  = _cfg.get("amortization_period", None)
