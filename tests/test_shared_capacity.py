@@ -45,6 +45,14 @@ def _reactor_use(n):
     return n.links_t.p0["bm"] + K_CO2 * n.links_t.p0["bm CO2"]
 
 
+def test_k_follows_the_build_capital_costs():
+    """k is the ratio of the modes' own capital costs, not the investment table."""
+    n = _network([1, 0], [0, 1])
+    n.links.loc["bm CO2", "capital_cost"] = CC_BG * 0.6
+    spec = consolidate_shared_capacity(n, TECH_COSTS, GROUPS)["biomethanation"]
+    assert spec["use"]["bm CO2"] == pytest.approx(0.6)
+
+
 def test_consolidation_sets_payer_and_factors():
     n = _network([1, 0], [0, 1])
     spec = consolidate_shared_capacity(n, TECH_COSTS, GROUPS)["biomethanation"]

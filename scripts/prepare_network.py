@@ -4730,9 +4730,8 @@ def _apply_exi_residual_costs(n):
 
 
 # BUILD THE NETWORK
-# Technology-data row whose investment prices each shared-capacity mode.
-# Default: the mode's own name. Catalytic CO2 methanation is costed as
-# "methanation biogas" (see add_methanation).
+# Fallback only (a mode with no extendable link): technology-data row whose
+# investment prices the mode. Default: the mode's own name.
 _SHARED_COST_TECH = {"methanation CO2": "methanation biogas"}
 
 
@@ -4742,10 +4741,14 @@ def consolidate_shared_capacity(n, tech_costs, groups):
     Each group lists links that are modes of the same reactor (e.g. biogas and
     CO2 feed of a biomethanation reactor), as a list or as
     ``{"modes": [...], "k": {mode: value}}``. A mode's reactor use per MW at
-    bus0 is ``k = investment(mode) / investment(reference)``, where the
-    reference is the mode with the highest investment per MW (k = 1), unless
-    ``k`` is given explicitly. The investment follows the reactor inlet gas
-    flow, so ``k`` is the ratio of inlet flows.
+    bus0 is ``k = cost(mode) / cost(reference)``: the capital cost per MW the
+    build gave each mode's extendable link, without its n_config cost factor.
+    The reference is the mode with the highest cost per MW (k = 1). Both
+    methanation types already scale this cost with the reactor inlet gas flow
+    (technology data for biomethanation, ``vol_ratio`` in
+    ``add_cat_methanation_CO2_cap_exp``), so ``k`` is the ratio of inlet flows.
+    A mode without an extendable link falls back to the technology-data
+    investment. An explicit ``k`` in the config overrides both.
 
     The highest-k extendable mode pays the reactor; the other extendable modes
     get ``capital_cost = 0``. Existing ``EXI_`` links keep their own costs and
@@ -4773,12 +4776,23 @@ def consolidate_shared_capacity(n, tech_costs, groups):
                 present[mode] = links
         if len(present) < 2:
             continue
-        inv = {}
-        for mode in present:
-            key = _SHARED_COST_TECH.get(mode, mode)
-            inv[mode] = float(tech_costs.at[key, "investment"])
-        ref_inv = max(inv.values())
-        k = {mode: float(k_given.get(mode, inv[mode] / ref_inv)) for mode in present}
+        def _unit_cost(mode):
+            if mode in n.links.index and bool(n.links.at[mode, "p_nom_extendable"]):
+                factor = 1.0
+                if mode in n_config.index and "cost factor" in n_config.columns:
+                    f = n_config.at[mode, "cost factor"]
+                    factor = float(f) if pd.notna(f) and float(f) > 0 else 1.0
+                return float(n.links.at[mode, "capital_cost"]) / factor
+            return float(tech_costs.at[_SHARED_COST_TECH.get(mode, mode), "investment"])
+        costs = {mode: _unit_cost(mode) for mode in present}
+        if all(mode in n.links.index and bool(n.links.at[mode, "p_nom_extendable"]) for mode in present):
+            ref_cost = max(costs.values())
+            k = {mode: costs[mode] / ref_cost for mode in present}
+        else:
+            # mixed sources (capital cost vs investment) are not comparable: use investment
+            inv = {mode: float(tech_costs.at[_SHARED_COST_TECH.get(mode, mode), "investment"]) for mode in present}
+            k = {mode: inv[mode] / max(inv.values()) for mode in present}
+        k = {mode: float(k_given.get(mode, v)) for mode, v in k.items()}
         if max(k.values()) > 1 + 1e-9:
             raise ValueError(f"[shared_capacity] {group}: k must be <= 1 (reference mode = 1), got {k}")
 

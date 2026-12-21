@@ -89,17 +89,14 @@ tariffs_dict:
 
 # docs: https://gls-greenbubble.readthedocs.io/en/latest/configuration.html#config-shared-capacity
 # Operating modes of one physical reactor: the modes share one capacity, paid once.
-# A group is a list of n_config technologies (links) that are modes of the same
-# reactor, or a dict with `modes` and an explicit reactor use `k` per MW at bus0.
-# Without `k`, reactor use follows the investment ratio in technology data.
+# A group lists the n_config technologies (links) that are modes of the same
+# reactor. Reactor use per MW at bus0 is the ratio of the modes' capital costs,
+# which already scale with the inlet gas flow (biomethanation CO2: 0.784,
+# methanation CO2: 0.774). A dict {modes: [...], k: {mode: value}} sets k explicitly.
 # Set to {} to model every mode as its own reactor.
 shared_capacity:
-  biomethanation:        [biomethanation, biomethanation CO2]   # k from DEA: 1216/1552 = 0.784
-  catalytic methanation:
-    modes: [methanation biogas, methanation CO2]
-    # both modes are costed as 'methanation biogas'; k is the inlet gas flow
-    # ratio (H2 + CO2) / (H2 + CO2 + biogas CH4) = 1.25 / 1.597
-    k: {methanation CO2: 0.783}
+  biomethanation:        [biomethanation, biomethanation CO2]
+  catalytic methanation: [methanation biogas, methanation CO2]
 
 # docs: https://gls-greenbubble.readthedocs.io/en/latest/configuration.html#config-optimization
 optimization:

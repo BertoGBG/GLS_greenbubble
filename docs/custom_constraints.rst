@@ -232,11 +232,12 @@ per MW at ``bus0`` (H\ :sub:`2` input):
 
 .. math::
 
-   k_l = \frac{\text{investment}(l)}{\text{investment}(\text{reference})}
+   k_l = \frac{\text{capital cost}(l)}{\text{capital cost}(\text{reference})}
 
-The reference is the mode with the highest investment per MW
-(:math:`k = 1`). The investment follows the inlet gas flow, so :math:`k` is
-the ratio of inlet flows. For biomethanation, :math:`k = 1216/1552 = 0.784`
+The reference is the mode with the highest capital cost per MW
+(:math:`k = 1`). The costs already scale with the inlet gas flow, so
+:math:`k` is the ratio of inlet flows, and a mode run alone costs the same
+as with separate reactors. For biomethanation, :math:`k = 1216/1552 = 0.784`
 for the CO\ :sub:`2` mode: in biogas mode the CH\ :sub:`4` in the biogas
 also flows through the reactor.
 
