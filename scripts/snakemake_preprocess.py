@@ -9,7 +9,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from scripts.preprocessing import pre_processing_energy_data
+from scripts.preprocessing import preprocess_energy_data
 from scripts import config as c
 
 year = int(snakemake.wildcards.folder[-4:])  # folder = data/[zone/]Inputs_{year}
@@ -22,6 +22,6 @@ try:
 except (KeyError, TypeError, ValueError):
     dh_peak_mw = None
 
-pre_processing_energy_data(year=year, dh_peak_capacity=dh_peak_mw)
+preprocess_energy_data(year=year, dh_peak_capacity=dh_peak_mw)
 
 Path(snakemake.output.done).touch()

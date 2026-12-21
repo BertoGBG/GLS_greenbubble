@@ -125,7 +125,7 @@ stochastic:
 # docs: https://gls-greenbubble.readthedocs.io/en/latest/configuration.html#config-clustering
 clustering:
   temporal:
-    resolution: 4h   # false | "4h" | "8h" | "24h"
+    resolution: 4h   # false | "15min" | "30min" | "1h" | "4h"
 
 # docs: https://gls-greenbubble.readthedocs.io/en/latest/configuration.html#config-rolling-horizon
 rolling_horizon:

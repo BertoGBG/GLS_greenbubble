@@ -108,6 +108,50 @@ def solve(key, net, name):
         return_model      = c.optimization["return_model"],
         n_name            = name,
     )
+
+    # if condition in ["infeasible", "infeasible_or_unbounded"]:
+    #     n.model.to_file("debug.lp")
+    #     grb = model.solver_model
+
+    #     print("Computing IIS...")
+    #     grb.computeIIS()
+
+    #     print("Writing IIS...")
+    #     grb.write("debug.ilp")
+
+    #     print("Done.")
+
+    #     from collections import defaultdict
+    #     import re
+    #     from contextlib import redirect_stdout
+
+    #     with open("iis_decoded.txt", "w") as f:
+    #         with redirect_stdout(f):
+    #             m = n.model
+
+    #             txt = open("debug.ilp").read()
+
+    #             cons = sorted({int(x) for x in re.findall(r"^\s*c(\d+):", txt, re.M)})
+    #             vars_ = sorted({int(x) for x in re.findall(r"\bx(\d+)\b", txt)})
+
+    #             for title, labels, reg in (
+    #                 ("constraints", cons, m.constraints),
+    #                 ("variables", vars_, m.variables),
+    #             ):
+    #                 summary = defaultdict(list)
+
+    #                 for lab in labels:
+    #                     try:
+    #                         name, coord = reg.get_label_position(lab)
+    #                         summary[name].append(coord)
+    #                     except Exception as e:
+    #                         print("failed", lab, e)
+
+    #                 print(f"\n=== {title} ===")
+    #                 for name, coords in summary.items():
+    #                     print(name, len(coords))
+    #                     print(coords[:20])
+
     networks_dict[key] = net
     n_names_dict[key]  = name
 

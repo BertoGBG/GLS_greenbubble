@@ -25,6 +25,18 @@ if Path("config/config.yaml").exists():
 
 RUN_DIR = config["run_name"]   # output folder: outputs/single_analysis/{run_name}/
 
+def resolution_label(resolution) -> str:
+    """Canonical label for the model time step: '15min', '1h', '3h'. Empty/None/False -> '1h'.
+    NOTE: keep identical copy in Snakefile and scripts/helpers.py. defined twice
+    as to avoid importing the helpers script."""
+    if not resolution:
+        return "1h"
+    m = re.fullmatch(r"\s*(\d+)\s*(min|h)\s*", str(resolution))
+    if not m:
+        raise ValueError(f"Invalid resolution {resolution!r}: use e.g. '15min', '1h', '3h'.")
+    minutes = int(m[1]) * (60 if m[2] == "h" else 1)
+    return f"{minutes // 60}h" if minutes % 60 == 0 else f"{minutes}min"
+
 def build_network_name(cfg):
     nf = cfg["n_flags"]
     flag_map = [
@@ -59,7 +71,7 @@ def build_network_name(cfg):
     run  = cfg["run_name"]
 
     resolution = (cfg.get("clustering") or {}).get("temporal", {}).get("resolution", False)
-    tr = resolution if resolution else "1h"
+    tr = resolution_label(resolution)
 
     return f"{prefix}CO2_{co2}_{target}_H2_{H2}_MeOH_{MeOH}_CH4_{CH4}_{year}_El_{el}_{stch}_{tr}_{run}"
 

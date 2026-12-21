@@ -73,25 +73,25 @@ biogas engine:
 
 biomethanation: # (bus0 unit: MW H2)
   <<: *base
-  ramp limit up: 1 # % of total power capacity per hour
-  ramp limit down: 1 # % of total power capacity per hour
+  ramp limit up: 1 # hours to ramp from 0 to 100 % of p_nom
+  ramp limit down: 1 # hours to ramp from 0 to 100 % of p_nom
 
 biomethanation CO2: # (bus0 unit: MW H2)
   <<: *base
-  ramp limit up: 1 # % of total power capacity per hour
-  ramp limit down: 1 # % of total power capacity per hour
+  ramp limit up: 1 # hours to ramp from 0 to 100 % of p_nom
+  ramp limit down: 1 # hours to ramp from 0 to 100 % of p_nom
 
 methanation biogas: # (bus0 unit: MW H2)
   <<: *base
-  ramp limit up: 0.08 # % of total power capacity per hour
-  ramp limit down: 0.08 # % of total power capacity per hour
+  ramp limit up: 12.5 # hours to ramp from 0 to 100 % of p_nom
+  ramp limit down: 12.5 # hours to ramp from 0 to 100 % of p_nom
   min load: 0.3 # share of capacity while running; applies only when committable
   committable : false # unit commitment (MILP): on/off with min load, also when expandable
 
 methanation CO2: # (bus0 unit: MW H2)
   <<: *base
-  ramp limit up: 0.08 # % of total power capacity per hour
-  ramp limit down: 0.08 # % of total power capacity per hour
+  ramp limit up: 12.5 # hours to ramp from 0 to 100 % of p_nom
+  ramp limit down: 12.5 # hours to ramp from 0 to 100 % of p_nom
   min load: 0.3 # share of capacity while running; applies only when committable
   committable : false # unit commitment (MILP): on/off with min load, also when expandable
 
@@ -128,24 +128,24 @@ El boiler:
 AEC: # (bus0 unit: MW el )
   <<: *base
   cost factor: 1      # according to IEA (last pypsa-eur inputs)
-  ramp limit up: 0.9 # % of total power capacity per hour
-  ramp limit down: 0.9 # % of total power capacity per hour
+  ramp limit up: 1.11 # hours to ramp from 0 to 100 % of p_nom
+  ramp limit down: 1.11 # hours to ramp from 0 to 100 % of p_nom
   min load: 0.15 # share of capacity while running; applies only when committable
   committable : false # unit commitment (MILP): on/off with min load, also when expandable
 
 PEMEC: # (bus0 unit: MW el )
   <<: *base
   cost factor: 1
-  ramp limit up: 0.9 # % of total power capacity per hour
-  ramp limit down: 0.9 # % of total power capacity per hour
+  ramp limit up: 1.11 # hours to ramp from 0 to 100 % of p_nom
+  ramp limit down: 1.11 # hours to ramp from 0 to 100 % of p_nom
   min load: 0.15 # share of capacity while running; applies only when committable
   committable : false # unit commitment (MILP): on/off with min load, also when expandable
 
 SOEC: # (bus0 unit: MW el )
   <<: *base
   cost factor: 1
-  ramp limit up: 0.9 # % of total power capacity per hour
-  ramp limit down: 0.9 # % of total power capacity per hour
+  ramp limit up: 1.11 # hours to ramp from 0 to 100 % of p_nom
+  ramp limit down: 1.11 # hours to ramp from 0 to 100 % of p_nom
   min load: 0.15 # share of capacity while running; applies only when committable
   committable : false # unit commitment (MILP): on/off with min load, also when expandable
 # --
@@ -178,16 +178,16 @@ methanol distillation: # (bus0 unit: MW crude MeOH) -- only built when options['
   <<: *base
   expansion: false        # opt-in: enable together with 'methanol synthesis' and options['meoh split']
   min load: 0.15          # Taslimi et al. 2024, Table 3
-  ramp limit up: 0.2      # Taslimi et al. 2024, Table 3
-  ramp limit down: 0.2
+  ramp limit up: 5      # Taslimi et al. 2024, Table 3
+  ramp limit down: 5
   committable: false
 
 methanol synthesis: # (bus0 unit: MW H2) -- only built when options['meoh split'] is enabled
   <<: *base
   expansion: false        # opt-in: enable together with 'methanol distillation' and options['meoh split']
   min load: 0.15          # Taslimi et al. 2024, Table 3
-  ramp limit up: 0.2      # Taslimi et al. 2024, Table 3
-  ramp limit down: 0.2
+  ramp limit up: 5      # Taslimi et al. 2024, Table 3
+  ramp limit down: 5
   committable: false
 
 crude MeOH storage: # (unit: MWh_MeOH contained) intermediate buffer between synthesis and distillation
@@ -198,14 +198,14 @@ methanol from biogas: # (bus0 unit: MW H2) -- ALTERNATIVE to methanolisation:
   <<: *base                # biogas + H2 -> methanol via tri-reforming (DEA v15 sheet 97).
   expansion: false         # opt-in. Carbon comes from the biogas, so it needs 2.6x less
   min load: 0.60           # H2 per MWh_MeOH but consumes biomethane that could be sold.
-  ramp limit up: 0.2       # DEA: min load 60%, cold start ~3 h
-  ramp limit down: 0.2
+  ramp limit up: 5       # DEA: min load 60%, cold start ~3 h
+  ramp limit down: 5
   committable: false
 
 methanolisation: # (bus0 unit: t/h CO2)
   <<: *base
-  ramp limit up: 0.08 # % of total power capacity per hour
-  ramp limit down: 0.08 # % of total power capacity per hour
+  ramp limit up: 12.5 # hours to ramp from 0 to 100 % of p_nom
+  ramp limit down: 12.5 # hours to ramp from 0 to 100 % of p_nom
   min load: 0.15 # share of capacity while running; applies only when committable
   committable : false # unit commitment (MILP): on/off with min load, also when expandable
 

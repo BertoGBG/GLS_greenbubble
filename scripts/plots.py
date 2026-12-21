@@ -4342,13 +4342,19 @@ def _cap_from_component_table(comp_df, scen, name, preferred_cols):
 
 # ----------------------------
 # Heatmap utility - CF
+# def _upsample_to_hourly(s):
+#     """Forward-fill a sub-hourly or coarser series to 1-hour resolution for heatmap display."""
+#     if len(s) < 2:
+#         return s
+#     freq_ns = (s.index[1] - s.index[0]).value
+#     if freq_ns != 3_600_000_000_000:  # not already 1h
+#         s = s.resample("1h").ffill()
+#     return s
 def _upsample_to_hourly(s):
-    """Forward-fill a sub-hourly or coarser series to 1-hour resolution for heatmap display."""
     if len(s) < 2:
         return s
-    freq_ns = (s.index[1] - s.index[0]).value
-    if freq_ns != 3_600_000_000_000:  # not already 1h
-        s = s.resample("1h").ffill()
+    if (s.index[1] - s.index[0]) > pd.Timedelta(hours=1):
+        s = s.resample("1h").ffill()      # only coarser-than-hourly needs forward fill
     return s
 
 
