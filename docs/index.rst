@@ -76,6 +76,7 @@ Where to start
    technologies
    economics
    methods
+   custom_constraints
 
 .. toctree::
    :maxdepth: 1
