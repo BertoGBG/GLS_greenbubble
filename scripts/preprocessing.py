@@ -112,17 +112,6 @@ def _step_of(snapshots) -> pd.Timedelta:
     return idx[1] - idx[0]
 
 
-def _model_window(snapshots, tz):
-    """UTC period ``[start, end)`` covered by tz-naive local-time snapshots."""
-    idx = pd.DatetimeIndex(snapshots)
-    if idx.tz is not None:
-        idx = idx.tz_convert(tz).tz_localize(None)
-    step = idx[1] - idx[0]
-    start_utc = idx[0].tz_localize(tz).tz_convert("UTC")
-    end_utc = (idx[-1] + step).tz_localize(tz).tz_convert("UTC")
-    return start_utc, end_utc
-
-
 def _local_to_utc(values, tz=_DK_TZ) -> pd.DatetimeIndex:
     """Local dates/timestamps -> tz-aware UTC DatetimeIndex."""
     idx = pd.DatetimeIndex(pd.to_datetime(values))
@@ -276,21 +265,21 @@ def _load_profile_ts(
     ----------
     path : str or None
         Path to a semicolon-separated CSV with a datetime index (daily or
-        sub-daily) and one numeric column.  ``None`` falls back to the
-        built-in NG DK profile at ``data/common/NG_demand_DK_profile.csv``.
+        sub-daily) and one numeric column, covering one calendar year.  Values
+        are rates (e.g. MW or MWh per day).  Tz-naive timestamps are local site
+        time.  ``None`` falls back to the built-in NG DK profile at
+        ``data/common/NG_demand_DK_profile.csv``.
     snapshots : pd.DatetimeIndex, optional
-        Optimization snapshot index.  The profile's year is remapped to the
-        optimization year so that year-agnostic profiles (e.g. from a different
-        historical year) align correctly, each daily value is held for every
-        step of its day, and it is divided by the number of steps per day
-        (daily MWh -> MWh per step).  When omitted the profile is returned at
-        its native (daily) resolution.
+        Optimization snapshot index.  The profile is brought to its time step
+        with :func:`to_resolution` over the profile's own year, Feb 29 is
+        dropped and the result is relabelled with *snapshots* by position.
+        When omitted the profile is returned at its native resolution.
 
     Returns
     -------
     pd.Series
-        Values on *snapshots* (or at native resolution if *snapshots* is None).
-        Index is tz-naive.
+        Values in the file's unit, on *snapshots* (tz-naive local labels) or,
+        if *snapshots* is None, at native resolution (tz-aware UTC index).
     """
     src = Path(path) if path else _DEFAULT_PROFILE_PATH
     if not src.exists():
@@ -299,23 +288,29 @@ def _load_profile_ts(
             "Run `snakemake preprocess_inputs` first, or place a custom\n"
             "semicolon-separated CSV at that path."
         )
+    tz = _local_tz()
     df = pd.read_csv(src, sep=";", index_col=0)
-    _s = df.iloc[:, 0].astype(float)
-    _idx = pd.DatetimeIndex(_s.index)
-    if _idx.tz is not None:
-        _idx = _idx.tz_convert("UTC").tz_localize(None)
-    _s.index = _idx
+    s = df.iloc[:, 0].astype(float)
+    idx = pd.DatetimeIndex(pd.to_datetime(s.index))
+    if idx.tz is None:
+        # DST: repeated hour -> first occurrence, skipped hour -> next valid time
+        idx = idx.tz_localize(tz, ambiguous=np.ones(len(idx), dtype=bool),
+                              nonexistent="shift_forward")
+    s.index = idx.tz_convert("UTC")
+    s = s[~s.index.duplicated(keep="first")].sort_index()
 
     if snapshots is None:
-        return _s
+        return s
 
-    snaps = pd.DatetimeIndex(snapshots)
-    opt_year = snaps.year[0]
-    if _s.index.year[0] != opt_year:
-        _s.index = _s.index.map(lambda t: t.replace(year=opt_year))
-
-    steps_per_day = pd.Timedelta(days=1) / _step_of(snaps)
-    return _s.reindex(snaps, method="ffill").bfill() / 24.0   # daily MWh -> MW
+    step_min = int(_step_of(snapshots) / pd.Timedelta(minutes=1))
+    start_utc, end_utc = _model_window(snapshots, tz, _file_local_year(s, tz))
+    out = _drop_local_feb_29(to_resolution(s, start_utc, end_utc, step_min), tz)
+    if len(out) != len(snapshots):
+        raise ValueError(
+            f"{src}: {len(out)} rows at {step_min}-min resolution, expected "
+            f"{len(snapshots)} snapshots."
+        )
+    return out.set_axis(snapshots)
 
 
 def build_product_demand_ts(
@@ -513,7 +508,7 @@ def build_demands_TS(targets_dict: dict) -> dict:
 
     # ── Default NG_DK profile (kept in inputs_dict for downstream reference) ──
     try:
-        NG_DK_h = _load_profile_ts(None, snapshots)
+        NG_DK_h = _load_profile_ts(None, snapshots) / 24.0  # MWh/day -> MW
     except FileNotFoundError:
         NG_DK_h = None
 

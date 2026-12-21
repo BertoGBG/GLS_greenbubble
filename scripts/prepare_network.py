@@ -28,7 +28,7 @@ import re
 from scripts.parameters import loop_tol
 from scripts.helpers import (en_market_prices_w_CO2, add_el_grid_import_RFNBOs,
                              ensure_bus, ensure_carrier, annuity, read_costs_at_year,
-                             set_snapshot_weightings, scale_ramp_limits, snapshot_step_hours)
+                             set_snapshot_weightings, scale_ramp_limits)
 from scripts.config import (n_options,
                             n_config,
                             rfnbos_dict,
@@ -1339,8 +1339,8 @@ def add_CO2_liquefaction(n, n_flags, inputs_dict, tech_costs, n_config, n_option
               efficiency=1,
               marginal_cost=loop_tol,
               p_nom_extendable=expansion,
-              p_nom = capacity * snapshot_step_hours(n), # ramp limit up and down set to 1
-              p_nom_max=n_config.at["CO2 Liq storage", "max capacity"] * snapshot_step_hours(n))
+              p_nom = capacity,
+              p_nom_max=n_config.at["CO2 Liq storage", "max capacity"])
 
         n.add("Link",
               prefix + "CO2 liquefaction",
@@ -1354,8 +1354,8 @@ def add_CO2_liquefaction(n, n_flags, inputs_dict, tech_costs, n_config, n_option
               p_nom_extendable=expansion,
               marginal_cost=loop_tol,
               lifetime = tech_costs.at["CO2 liquefaction small", 'lifetime'],
-              p_nom=capacity * snapshot_step_hours(n), # ramp limit up and down set to 1
-              p_nom_max=n_config.at["CO2 Liq storage", "max capacity"] * snapshot_step_hours(n))
+              p_nom=capacity, 
+              p_nom_max=n_config.at["CO2 Liq storage", "max capacity"])
 
         add_CO2_liquid_sequestration(n, inputs_dict, n_options, bust_st )
 
@@ -4875,7 +4875,7 @@ def build_network(tech_costs, inputs_dict, n_flags, n_options, p,
     # Convert EXI_ components with remaining_investment_fraction > 0 to extendable-fixed
     _apply_exi_residual_costs(network)
 
-    # Ramp limits in n_config are given per 15 min -> convert to per snapshot
+    # Ramp limits in n_config are given in hours to ramp from 0 to 100 % -> convert to per snapshot
     scale_ramp_limits(network)
 
     # Load shedding: undelivered demand at a penalty instead of an infeasible
