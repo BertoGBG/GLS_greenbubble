@@ -555,8 +555,6 @@ def load_input_data():
         # PyPSA-Eur soft-link: no grid CO2 intensity per node, and the PyPSA-Eur
         # electricity price already contains the CO2 cost -> no electricity markup
         CO2_emiss_El = pd.DataFrame({"CO2PerMWh": 0.0}, index=hours)
-        if not isinstance(link["NG_price"], str):                       # fixed natural gas price
-            NG_price_year = pd.DataFrame({"NG price EUR/MWh": link["NG_price"]}, index=hours)
         if link["DH_demand"] == PYPSA_EUR:
             DH_external_demand = softlink_dh_demand(folder, hours)
         else:
@@ -621,12 +619,8 @@ def softlink_inputs(folder, idx, targets_dict, link, inputs_dict) -> dict:
         return _load_native(folder / filename, idx).iloc[:, 0]
 
     def value(setting, filename):
-        """Price series (EUR/MWh, positive) of a setting, or None to keep the main entry."""
-        if setting == PYPSA_EUR:
-            return series(filename)
-        if setting is None:
-            return None
-        return pd.Series(float(setting), index=idx)
+        """Price series (EUR/MWh, positive) from the extracted data, or None to keep the main entry."""
+        return series(filename) if setting == PYPSA_EUR else None
 
     dh = value(link["DH_price"], "DH_price_input.csv")
     if dh is not None:
@@ -637,17 +631,14 @@ def softlink_inputs(folder, idx, targets_dict, link, inputs_dict) -> dict:
             s = value(link[key], filename)
             if s is not None:
                 out[key] = (-s).to_frame(key)
-        ch4 = link["price_CH4"]
-        if ch4 == "NG_based":
+        if link["price_CH4"] == "NG_based":
             inputs_dict.pop("price_CH4", None)             # gas price + avoided CO2 at CO2 cost
-        elif ch4 == PYPSA_EUR:
-            gas = inputs_dict["NG_price_year"].iloc[:, 0]   # gas price only, no CO2 value
+        else:
+            gas = inputs_dict["NG_price_year"].iloc[:, 0]   # gas price only, the same as buying
             out["price_CH4"] = (-gas.reindex(idx)).to_frame("price_CH4")
-        elif ch4 is not None:
-            out["price_CH4"] = pd.Series(-float(ch4), index=idx).to_frame("price_CH4")
 
     print(f"[pypsa_eur_link] {folder}: node {scalars.get('node')} | CO2 cost {link['CO2_cost']:.1f} EUR/t | "
-          f"tariffs {link['tariffs']} | vent taxed {link['co2_tax_vent']} | gas {link['NG_price']} | "
+          f"tariffs {link['tariffs']} | vent taxed {link['co2_tax_vent']} | "
           f"H2 {link['price_H2']} | MeOH {link['price_meoh']} | CH4 {link['price_CH4']} | "
           f"DH price {link['DH_price']} | DH demand {link['DH_demand']}")
     return out

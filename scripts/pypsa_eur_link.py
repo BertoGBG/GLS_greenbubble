@@ -430,16 +430,17 @@ def _choice(name, value, options, allow_number=True, allow_null=True):
 def resolve_overrides(overrides: dict, scalars: dict, main: dict) -> dict:
     """Settings of a soft-linked run from ``pypsa_eur_link.overrides``.
 
-    Each override takes the value from the extracted data (``pypsa_eur``, or
-    ``system`` for the CO2 price), a fixed number, or null to keep the main
-    config entry (``main``: ``CO2_cost``, ``CO2_cost_ref_year``). Returns:
+    Prices take the value from the extracted data (``pypsa_eur``) or keep the
+    main config entry (null). The CO2 cost is the system price (``system``),
+    a number, or the main entry (null; ``main``: ``CO2_cost``,
+    ``CO2_cost_ref_year``). The natural gas price is always the extracted
+    series, for buying gas and as the basis of the CH4 sale price. Returns:
 
     - ``CO2_cost``, ``CO2_cost_ref_year``: numbers;
     - ``tariffs``, ``co2_tax_vent``: booleans;
-    - ``NG_price``: ``"pypsa_eur"`` or a number;
-    - ``price_H2``, ``price_meoh``: ``"pypsa_eur"``, a number, or None (main);
-    - ``price_CH4``: ``"NG_based"``, ``"pypsa_eur"`` (gas price only), a number, or None;
-    - ``DH_price``: ``"pypsa_eur"``, a number, or None (n_options DH price);
+    - ``price_H2``, ``price_meoh``: ``"pypsa_eur"`` or None (main);
+    - ``price_CH4``: ``"NG_based"`` (gas price + avoided CO2) or ``"pypsa_eur"`` (gas price only);
+    - ``DH_price``: ``"pypsa_eur"`` (DH bus price series) or None (n_options DH price);
     - ``DH_demand``: ``"pypsa_eur"`` or None (the weather-based profile).
     """
     o = dict(overrides or {})
@@ -459,16 +460,19 @@ def resolve_overrides(overrides: dict, scalars: dict, main: dict) -> dict:
     if not isinstance(vent, bool):
         raise ValueError(f"pypsa_eur_link.overrides.co2_tax_vent must be true or false, got {vent!r}")
 
-    ng = _choice("NG_price", o.get("NG_price", PYPSA_EUR), (PYPSA_EUR,), allow_null=False)
+    if "NG_price" in o:
+        raise ValueError("pypsa_eur_link.overrides.NG_price is no longer an option: the natural gas price "
+                         "is always the extracted PyPSA-Eur series")
+    price = lambda name, default, options=(PYPSA_EUR,), null=True: _choice(
+        name, default, options, allow_number=False, allow_null=null)
     return {
         "CO2_cost": co2,
         "CO2_cost_ref_year": ref,
         "tariffs": True if tariffs is None else tariffs,
         "co2_tax_vent": vent,
-        "NG_price": ng,
-        "price_H2": _choice("targets.price_H2", targets.get("price_H2", PYPSA_EUR), (PYPSA_EUR,)),
-        "price_meoh": _choice("targets.price_meoh", targets.get("price_meoh", PYPSA_EUR), (PYPSA_EUR,)),
-        "price_CH4": _choice("targets.price_CH4", targets.get("price_CH4", "NG_based"), ("NG_based", PYPSA_EUR)),
-        "DH_price": _choice("DH.price", dh.get("price", PYPSA_EUR), (PYPSA_EUR,)),
-        "DH_demand": _choice("DH.demand", dh.get("demand", PYPSA_EUR), (PYPSA_EUR,), allow_number=False),
+        "price_H2": price("targets.price_H2", targets.get("price_H2", PYPSA_EUR)),
+        "price_meoh": price("targets.price_meoh", targets.get("price_meoh", PYPSA_EUR)),
+        "price_CH4": price("targets.price_CH4", targets.get("price_CH4", "NG_based"), ("NG_based", PYPSA_EUR), null=False),
+        "DH_price": price("DH.price", dh.get("price", PYPSA_EUR)),
+        "DH_demand": price("DH.demand", dh.get("demand", PYPSA_EUR)),
     }

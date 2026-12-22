@@ -124,18 +124,18 @@ pypsa_eur_link:
   # --- using the extracted data in a run ---
   enabled: false              # true = run on the extracted data; run.prefix must be the project
   overrides:                  # main-config entries replaced when enabled:
-                              # pypsa_eur = from the extracted data, a number = fixed, null = keep the main entry
-    CO2_cost: system          # system = the horizon's system CO2 price on the plant's direct emissions; 0 = none
+                              # pypsa_eur = from the extracted data, null = keep the main entry.
+                              # Electricity, natural gas and capacity factors always come from the data.
+    CO2_cost: system          # system = the horizon's system CO2 price on the plant's direct emissions | number (0 = none) | null
     CO2_cost_ref_year: 0      # (electricity never gets a CO2 markup with soft-linked data)
-    tariffs: false            # grid tariffs and taxes on electricity and gas (tariffs_dict); null = keep them
+    tariffs: false            # grid tariffs and taxes on electricity and gas; null = keep tariffs_dict
     co2_tax_vent: true        # CO2 vented to the atmosphere (CO2 sep to atm) pays CO2_cost
-    NG_price: pypsa_eur       # natural gas price: node price | number
     targets:                  # sale prices in price mode
-      price_H2:   pypsa_eur   # node H2 price | number | null
-      price_meoh: pypsa_eur   # EU methanol price | number | null
-      price_CH4:  NG_based    # NG_based = gas price + avoided CO2 at CO2_cost | pypsa_eur = gas price only | number | null
+      price_H2:   pypsa_eur   # node H2 price series | null
+      price_meoh: pypsa_eur   # EU methanol price series | null
+      price_CH4:  NG_based    # NG_based = gas price + avoided CO2 at CO2_cost | pypsa_eur = gas price only (same as buying)
     DH:
-      price:  pypsa_eur       # DH bus price | number | null = options.DH price
+      price:  pypsa_eur       # urban central heat price series at the node | null = options.DH price
       demand: pypsa_eur       # node DH load shape scaled to options.DH.peak capacity | null = weather profile
 
 # docs: https://gls-greenbubble.readthedocs.io/en/latest/configuration.html#config-shared-capacity

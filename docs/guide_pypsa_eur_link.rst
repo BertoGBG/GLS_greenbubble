@@ -209,8 +209,8 @@ Overrides
 ~~~~~~~~~
 
 When enabled, ``pypsa_eur_link.overrides`` replaces main-config entries.
-Each override takes the value from the extracted data (``pypsa_eur``), a
-fixed number, or ``null`` to keep the main config entry:
+Prices take the time series from the extracted data (``pypsa_eur``) or keep
+the main config entry (``null``):
 
 .. list-table::
    :header-rows: 1
@@ -239,31 +239,31 @@ fixed number, or ``null`` to keep the main config entry:
    * - ``co2_tax_vent``
      - ``true``
      - CO\ :sub:`2` vented to the atmosphere (``CO2 sep to atm``) pays ``CO2_cost``.
-   * - ``NG_price``
-     - ``pypsa_eur``
-     - Natural gas price: the node price, or a number.
    * - ``targets.price_H2``
      - ``pypsa_eur``
-     - H\ :sub:`2` sale price (price mode): the node price, a number, or ``null``.
+     - H\ :sub:`2` sale price (price mode): the node H\ :sub:`2` price series, or ``null``.
    * - ``targets.price_meoh``
      - ``pypsa_eur``
-     - Methanol sale price: the EU methanol price, a number, or ``null``.
+     - Methanol sale price: the EU methanol price series, or ``null``.
    * - ``targets.price_CH4``
      - ``NG_based``
-     - CH\ :sub:`4` sale price: gas price plus the avoided CO\ :sub:`2` at
-       ``CO2_cost``, as PyPSA-Eur values injected biomethane (its upgrading
-       removes CO\ :sub:`2` from the atmosphere). ``pypsa_eur``: gas price
-       only. A number or ``null`` also work. Premiums are added as usual.
+     - CH\ :sub:`4` sale price, from the node gas price series. ``NG_based``:
+       gas price plus the avoided CO\ :sub:`2` at ``CO2_cost``, as PyPSA-Eur
+       values injected biomethane (its upgrading removes CO\ :sub:`2` from the
+       atmosphere). ``pypsa_eur``: the gas price only, the same as for buying
+       gas. Premiums are added as usual.
    * - ``DH.price``
      - ``pypsa_eur``
-     - District heating sale price: the DH bus price, a number, or ``null``
-       (``options.DH`` price).
+     - District heating sale price: the ``urban central heat`` price series
+       at the node, or ``null`` (``options.DH`` price).
    * - ``DH.demand``
      - ``pypsa_eur``
      - District heating demand: the shape of the node's DH load scaled to
        ``options.DH.peak capacity``, or ``null`` (the weather-based profile).
 
-Electricity prices and capacity factors always come from the extracted data.
+The natural gas price is always the node gas price series: GreenBubble buys
+gas at it (plus CO\ :sub:`2` on burning) and derives the CH\ :sub:`4` sale price
+from it. Electricity prices and capacity factors always come from the extracted data.
 
 **Methanol.** The EU methanol price excludes the CO\ :sub:`2` of burning the
 methanol, which PyPSA-Eur charges where it is used. It is used as is for now.

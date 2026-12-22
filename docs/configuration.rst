@@ -421,7 +421,6 @@ pypsa_eur_link
        CO2_cost_ref_year: 0
        tariffs: false             # null = keep tariffs_dict
        co2_tax_vent: true
-       NG_price: pypsa_eur        # pypsa_eur | number
        targets: {price_H2: pypsa_eur, price_meoh: pypsa_eur, price_CH4: NG_based}
        DH: {price: pypsa_eur, demand: pypsa_eur}
 
@@ -433,8 +432,8 @@ configuration. ``horizons`` are the planning years used as scenarios;
 ``weights: discount`` gives each the share of discounted years it stands for
 at ``discount_rate``. With ``enabled: true`` a run uses the extracted data,
 and ``overrides`` replaces the listed main-config entries: ``pypsa_eur``
-takes the value from the data, a number fixes it, ``null`` keeps the main
-entry (see :ref:`pypsa-eur-link-run`).
+takes the time series from the data, ``null`` keeps the main entry; the CO\ :sub:`2`
+cost can also be a number (see :ref:`pypsa-eur-link-run`).
 
 .. _config-shared-capacity:
 
