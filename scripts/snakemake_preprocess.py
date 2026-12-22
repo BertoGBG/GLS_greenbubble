@@ -9,9 +9,13 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from scripts.pypsa_eur_link import is_softlink_folder
+from scripts.pypsa_eur_link import check_activation, is_softlink_folder
+from scripts import config as _c
 
 year = int(snakemake.wildcards.folder[-4:])  # folder = data/{scenario}/Inputs_{year}
+
+# soft-link settings must match the data folder before anything is downloaded
+check_activation(_c.pypsa_eur_link, _c.run.get("prefix"), snakemake.wildcards.folder)
 
 if is_softlink_folder(snakemake.wildcards.folder):
     # data extracted from PyPSA-Eur (rule extract_pypsa_eur): nothing to download

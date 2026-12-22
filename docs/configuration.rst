@@ -415,9 +415,15 @@ pypsa_eur_link
      horizons: [2030, 2035, 2040, 2045, 2050]   # scenarios; the first is the build year
      horizon_length: 5
      weights: discount                          # or {year: weight}
-     tariffs: true                # false = no grid tariffs and taxes on electricity and gas
-     co2_accounting: additional   # additional = direct emissions pay the system CO2 price; included = 0
-     co2_tax_vent: true           # also charge CO2 vented to the atmosphere
+     enabled: false               # true = run on the extracted data (run.prefix = project)
+     overrides:                   # main-config entries replaced when enabled
+       CO2_cost: system           # system | number | null
+       CO2_cost_ref_year: 0
+       tariffs: false             # null = keep tariffs_dict
+       co2_tax_vent: true
+       NG_price: pypsa_eur        # pypsa_eur | number
+       targets: {price_H2: pypsa_eur, price_meoh: pypsa_eur, price_CH4: NG_based}
+       DH: {price: pypsa_eur, demand: pypsa_eur}
 
 Settings for ``snakemake extract_pypsa_eur``, which writes
 ``data/{project}/Inputs_{planning year}/`` from solved PyPSA-Eur networks.
@@ -425,7 +431,10 @@ Buses are found by their ``location`` (the node, or ``eu_location`` for
 EU-wide buses) and ``carrier``; the names depend on the PyPSA-Eur version and
 configuration. ``horizons`` are the planning years used as scenarios;
 ``weights: discount`` gives each the share of discounted years it stands for
-at ``discount_rate`` (see :ref:`guide-pypsa-eur-link`).
+at ``discount_rate``. With ``enabled: true`` a run uses the extracted data,
+and ``overrides`` replaces the listed main-config entries: ``pypsa_eur``
+takes the value from the data, a number fixes it, ``null`` keeps the main
+entry (see :ref:`pypsa-eur-link-run`).
 
 .. _config-shared-capacity:
 

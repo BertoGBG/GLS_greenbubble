@@ -143,15 +143,54 @@ def test_provenance_from_pypsa_eur_config(tmp_path):
 
 
 # ── using the extracted data in a run ──────────────────────────────────────
-from scripts.pypsa_eur_link import is_softlink_folder, scenario_weights, softlink_co2_cost
+from scripts.pypsa_eur_link import check_activation, is_softlink_folder, resolve_overrides, scenario_weights
+
+SCALARS = {"co2_price_EUR_per_t": 395.6}
+MAIN = {"CO2_cost": 100.0, "CO2_cost_ref_year": 80.0}
 
 
-def test_co2_cost_modes():
-    scalars = {"co2_price_EUR_per_t": 395.6}
-    assert softlink_co2_cost(scalars, "additional") == pytest.approx(395.6)   # default: pay the system price
-    assert softlink_co2_cost(scalars, "included") == 0.0                     # already in the PyPSA-Eur total
+def test_overrides_defaults():
+    s = resolve_overrides({}, SCALARS, MAIN)
+    assert s == {"CO2_cost": 395.6, "CO2_cost_ref_year": 0.0, "tariffs": False, "co2_tax_vent": True,
+                 "NG_price": "pypsa_eur", "price_H2": "pypsa_eur", "price_meoh": "pypsa_eur",
+                 "price_CH4": "NG_based", "DH_price": "pypsa_eur", "DH_demand": "pypsa_eur"}
+
+
+def test_overrides_numbers_and_null_keep_main():
+    s = resolve_overrides({"CO2_cost": 150, "CO2_cost_ref_year": None, "tariffs": None, "NG_price": 40,
+                           "targets": {"price_H2": 100, "price_meoh": None, "price_CH4": "pypsa_eur"},
+                           "DH": {"price": 50, "demand": None}}, SCALARS, MAIN)
+    assert s["CO2_cost"] == 150.0 and s["CO2_cost_ref_year"] == 80.0       # null -> main entry
+    assert s["tariffs"] is True                                            # null -> keep tariffs
+    assert s["NG_price"] == 40.0 and s["price_H2"] == 100.0 and s["price_meoh"] is None
+    assert s["price_CH4"] == "pypsa_eur" and s["DH_price"] == 50.0 and s["DH_demand"] is None
+
+
+def test_overrides_co2_zero_and_null():
+    assert resolve_overrides({"CO2_cost": 0}, SCALARS, MAIN)["CO2_cost"] == 0.0
+    assert resolve_overrides({"CO2_cost": None}, SCALARS, MAIN)["CO2_cost"] == 100.0
+
+
+@pytest.mark.parametrize("bad", [
+    {"CO2_cost": "systm"}, {"tariffs": "no"}, {"co2_tax_vent": None}, {"NG_price": None},
+    {"targets": {"price_CH4": "gas"}}, {"DH": {"demand": 30}}, {"targets": {"price_H2": True}},
+])
+def test_overrides_reject_invalid_values(bad):
     with pytest.raises(ValueError):
-        softlink_co2_cost(scalars, "maybe")
+        resolve_overrides(bad, SCALARS, MAIN)
+
+
+def test_activation(tmp_path):
+    folder = tmp_path / "proj" / "Inputs_2030"
+    assert check_activation({"enabled": False}, "DK1_historical", folder) is False      # historical run
+    with pytest.raises(FileNotFoundError):                                               # not extracted
+        check_activation({"enabled": True, "project": "proj"}, "proj", folder)
+    write_inputs(folder, {}, {"node": NODE})
+    assert check_activation({"enabled": True, "project": "proj"}, "proj", folder) is True
+    with pytest.raises(ValueError, match="run.prefix"):                                  # wrong prefix
+        check_activation({"enabled": True, "project": "proj"}, "other", folder)
+    with pytest.raises(ValueError, match="enabled is false"):                            # data but disabled
+        check_activation({"enabled": False}, "proj", folder)
 
 
 def test_scenario_weights_and_softlink_folder(tmp_path):

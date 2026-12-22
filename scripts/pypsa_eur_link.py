@@ -385,15 +385,90 @@ def scenario_weights(project: str, data_dir: Path = DATA_DIR) -> dict[str, float
     return {str(int(y)): float(w) for y, w in weights.items()}
 
 
-def softlink_co2_cost(scalars: dict, co2_accounting: str) -> float:
-    """CO2 price charged on the plant's own emissions in a soft-linked run.
+PYPSA_EUR = "pypsa_eur"
 
-    ``additional``: the plant's emissions come on top of the PyPSA-Eur total and
-    pay the system CO2 price of the horizon. ``included``: they are already part
-    of the PyPSA-Eur total, so no CO2 cost is added.
+
+def check_activation(cfg: dict, prefix: str, folder) -> bool:
+    """True if this run uses PyPSA-Eur soft-linked data; errors on inconsistent settings.
+
+    The soft-link is active only with ``pypsa_eur_link.enabled: true``, and then
+    ``run.prefix`` must be the project and its data must have been extracted.
+    A soft-link data folder with ``enabled: false`` is an error, so historical
+    settings are never mixed with soft-linked data by accident.
     """
-    if co2_accounting == "included":
-        return 0.0
-    if co2_accounting == "additional":
-        return float(scalars.get("co2_price_EUR_per_t") or 0.0)
-    raise ValueError(f"pypsa_eur_link.co2_accounting must be 'additional' or 'included', got {co2_accounting!r}")
+    has_data = is_softlink_folder(folder)
+    if cfg.get("enabled", False):
+        project = str(cfg.get("project") or "")
+        if str(prefix or "") != project:
+            raise ValueError(f"pypsa_eur_link.enabled is true but run.prefix ({prefix!r}) is not "
+                             f"pypsa_eur_link.project ({project!r})")
+        if not has_data:
+            raise FileNotFoundError(f"{folder} has no extracted PyPSA-Eur data: run 'snakemake extract_pypsa_eur'")
+        return True
+    if has_data:
+        raise ValueError(f"{folder} holds PyPSA-Eur soft-link data but pypsa_eur_link.enabled is false; "
+                         "set it to true (or choose another run.prefix)")
+    return False
+
+
+def _choice(name, value, options, allow_number=True, allow_null=True):
+    """Validate one override: one of ``options``, a number, or null (keep the main entry)."""
+    if value is None:
+        if allow_null:
+            return None
+        raise ValueError(f"pypsa_eur_link.overrides.{name} cannot be null")
+    if isinstance(value, str):
+        if value in options:
+            return value
+        raise ValueError(f"pypsa_eur_link.overrides.{name}: {value!r} is not one of {options}"
+                         + (" or a number" if allow_number else ""))
+    if allow_number and isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value)
+    raise ValueError(f"pypsa_eur_link.overrides.{name}: invalid value {value!r}")
+
+
+def resolve_overrides(overrides: dict, scalars: dict, main: dict) -> dict:
+    """Settings of a soft-linked run from ``pypsa_eur_link.overrides``.
+
+    Each override takes the value from the extracted data (``pypsa_eur``, or
+    ``system`` for the CO2 price), a fixed number, or null to keep the main
+    config entry (``main``: ``CO2_cost``, ``CO2_cost_ref_year``). Returns:
+
+    - ``CO2_cost``, ``CO2_cost_ref_year``: numbers;
+    - ``tariffs``, ``co2_tax_vent``: booleans;
+    - ``NG_price``: ``"pypsa_eur"`` or a number;
+    - ``price_H2``, ``price_meoh``: ``"pypsa_eur"``, a number, or None (main);
+    - ``price_CH4``: ``"NG_based"``, ``"pypsa_eur"`` (gas price only), a number, or None;
+    - ``DH_price``: ``"pypsa_eur"``, a number, or None (n_options DH price);
+    - ``DH_demand``: ``"pypsa_eur"`` or None (the weather-based profile).
+    """
+    o = dict(overrides or {})
+    targets = dict(o.get("targets") or {})
+    dh = dict(o.get("DH") or {})
+
+    co2 = _choice("CO2_cost", o.get("CO2_cost", "system"), ("system",))
+    co2 = float(scalars.get("co2_price_EUR_per_t") or 0.0) if co2 == "system" else (
+        float(main.get("CO2_cost", 0.0)) if co2 is None else co2)
+    ref = _choice("CO2_cost_ref_year", o.get("CO2_cost_ref_year", 0), ())
+    ref = float(main.get("CO2_cost_ref_year", 0.0)) if ref is None else ref
+
+    tariffs = o.get("tariffs", False)
+    if tariffs is not None and not isinstance(tariffs, bool):
+        raise ValueError(f"pypsa_eur_link.overrides.tariffs must be true, false or null, got {tariffs!r}")
+    vent = o.get("co2_tax_vent", True)
+    if not isinstance(vent, bool):
+        raise ValueError(f"pypsa_eur_link.overrides.co2_tax_vent must be true or false, got {vent!r}")
+
+    ng = _choice("NG_price", o.get("NG_price", PYPSA_EUR), (PYPSA_EUR,), allow_null=False)
+    return {
+        "CO2_cost": co2,
+        "CO2_cost_ref_year": ref,
+        "tariffs": True if tariffs is None else tariffs,
+        "co2_tax_vent": vent,
+        "NG_price": ng,
+        "price_H2": _choice("targets.price_H2", targets.get("price_H2", PYPSA_EUR), (PYPSA_EUR,)),
+        "price_meoh": _choice("targets.price_meoh", targets.get("price_meoh", PYPSA_EUR), (PYPSA_EUR,)),
+        "price_CH4": _choice("targets.price_CH4", targets.get("price_CH4", "NG_based"), ("NG_based", PYPSA_EUR)),
+        "DH_price": _choice("DH.price", dh.get("price", PYPSA_EUR), (PYPSA_EUR,)),
+        "DH_demand": _choice("DH.demand", dh.get("demand", PYPSA_EUR), (PYPSA_EUR,), allow_number=False),
+    }

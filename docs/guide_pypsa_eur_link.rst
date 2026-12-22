@@ -177,7 +177,8 @@ Each network takes a few seconds to load.
 Running GreenBubble on the extracted data
 -----------------------------------------
 
-Set the data scenario to the project and pick the horizon:
+Enable the soft-link, set the data scenario to the project and pick the
+horizon:
 
 .. code-block:: yaml
 
@@ -187,10 +188,8 @@ Set the data scenario to the project and pick the horizon:
    targets:
      driver: price
    pypsa_eur_link:
+     enabled: true
      project: myopic_90n_4h_LNG
-     tariffs: true                # false: no grid tariffs or taxes on electricity and gas
-     co2_accounting: additional   # or included
-     co2_tax_vent: true
 
 For all horizons at once, with the weights of ``scenarios.yaml``:
 
@@ -200,42 +199,71 @@ For all horizons at once, with the weights of ``scenarios.yaml``:
      stochastic: true
      scenarios: pypsa_eur_link    # horizons and weights from data/{prefix}/scenarios.yaml
 
-``preprocess_inputs`` downloads nothing for soft-linked folders. In such a run:
+``preprocess_inputs`` downloads nothing for soft-linked folders. The run
+stops with an error if the settings do not match: ``enabled: true`` with a
+``run.prefix`` other than the project, extracted data with
+``enabled: false``, or ``rfnbos_dict.limit: emissions`` (there is no grid
+CO\ :sub:`2` intensity).
+
+Overrides
+~~~~~~~~~
+
+When enabled, ``pypsa_eur_link.overrides`` replaces main-config entries.
+Each override takes the value from the extracted data (``pypsa_eur``), a
+fixed number, or ``null`` to keep the main config entry:
 
 .. list-table::
    :header-rows: 1
-   :widths: 30 70
+   :widths: 26 20 54
 
-   * - Input
-     - Taken from
-   * - Electricity price
-     - The node price. No CO\ :sub:`2` markup: the PyPSA-Eur price already
-       contains the CO\ :sub:`2` cost of the marginal generator, and the grid
-       CO\ :sub:`2` intensity is not available. Grid tariffs and taxes are added
-       unless ``tariffs: false``.
-   * - Natural gas price
-     - The node gas price, plus tariffs unless ``tariffs: false``. Burned gas
-       pays ``CO2 cost`` (below).
-   * - ``CO2 cost``
-     - ``co2_accounting: additional`` (default): the system CO\ :sub:`2` price of
-       the horizon. The plant's direct emissions come on top of the PyPSA-Eur
-       total. ``included``: 0, they are already part of it. It is charged on
-       burned gas and, with ``co2_tax_vent: true``, on CO\ :sub:`2` vented to the
-       atmosphere (``CO2 sep to atm``). It also prices CO\ :sub:`2` credits and
-       the CO\ :sub:`2` a buyer of biomethane avoids.
-   * - Sale prices (price mode)
-     - H\ :sub:`2`: node H\ :sub:`2` price. Methanol: EU methanol price (raw;
-       see below). CH\ :sub:`4`: node gas price plus avoided CO\ :sub:`2`
-       (``NG_based``). Premiums are added as usual.
-   * - District heating
-     - Sale price: the district heating bus price. Demand: the shape of the
-       node's district heating load, scaled so its peak equals
-       ``options.DH.peak capacity``.
-   * - Capacity factors
-     - Onshore wind and solar at the node.
+   * - Override
+     - Default
+     - Meaning
+   * - ``CO2_cost``
+     - ``system``
+     - CO\ :sub:`2` price on the plant's direct emissions: the horizon's
+       system CO\ :sub:`2` price (they come on top of the PyPSA-Eur total), a
+       number (``0`` if they are already part of it), or ``null`` (main
+       ``CO2_cost``). Charged on burned gas and, with ``co2_tax_vent``, on
+       CO\ :sub:`2` vented to the atmosphere; it also prices CO\ :sub:`2`
+       credits and the CO\ :sub:`2` a biomethane buyer avoids.
+   * - ``CO2_cost_ref_year``
+     - ``0``
+     - Electricity never gets a CO\ :sub:`2` markup with soft-linked data:
+       the PyPSA-Eur price already contains it, and there is no grid
+       CO\ :sub:`2` intensity.
+   * - ``tariffs``
+     - ``false``
+     - Grid tariffs and taxes on electricity and gas. ``false``: wholesale
+       prices only (price taker). ``null``: keep ``tariffs_dict``.
+   * - ``co2_tax_vent``
+     - ``true``
+     - CO\ :sub:`2` vented to the atmosphere (``CO2 sep to atm``) pays ``CO2_cost``.
+   * - ``NG_price``
+     - ``pypsa_eur``
+     - Natural gas price: the node price, or a number.
+   * - ``targets.price_H2``
+     - ``pypsa_eur``
+     - H\ :sub:`2` sale price (price mode): the node price, a number, or ``null``.
+   * - ``targets.price_meoh``
+     - ``pypsa_eur``
+     - Methanol sale price: the EU methanol price, a number, or ``null``.
+   * - ``targets.price_CH4``
+     - ``NG_based``
+     - CH\ :sub:`4` sale price: gas price plus the avoided CO\ :sub:`2` at
+       ``CO2_cost``, as PyPSA-Eur values injected biomethane (its upgrading
+       removes CO\ :sub:`2` from the atmosphere). ``pypsa_eur``: gas price
+       only. A number or ``null`` also work. Premiums are added as usual.
+   * - ``DH.price``
+     - ``pypsa_eur``
+     - District heating sale price: the DH bus price, a number, or ``null``
+       (``options.DH`` price).
+   * - ``DH.demand``
+     - ``pypsa_eur``
+     - District heating demand: the shape of the node's DH load scaled to
+       ``options.DH.peak capacity``, or ``null`` (the weather-based profile).
 
-The emission-based RFNBO rule (``rfnbos_dict.limit: emissions``) is refused,
-as there is no grid CO\ :sub:`2` intensity.
+Electricity prices and capacity factors always come from the extracted data.
 
 **Methanol.** The EU methanol price excludes the CO\ :sub:`2` of burning the
 methanol, which PyPSA-Eur charges where it is used. It is used as is for now.

@@ -53,9 +53,10 @@ from scripts.config import (En_price_year,
                             rfnbos_dict,
                             n_options,
                             pypsa_eur_link,
+                            run as _run_cfg,
                             )
 from scripts.helpers import rfnbo_grid_allowed
-from scripts.pypsa_eur_link import is_softlink_folder, link_scalars, softlink_co2_cost
+from scripts.pypsa_eur_link import PYPSA_EUR, check_activation, link_scalars, resolve_overrides
 
 # ── Demand profiles ─────────────────────────────────────────────────────────
 # Year-agnostic seasonal demand profiles live here (not in Inputs_{year}/).
@@ -549,11 +550,17 @@ def load_input_data():
     CF_solar = _load_native(p.CF_solar_input_file, hours)  # MWh/h y
     NG_price_year = _load_native(p.NG_price_year_input_file, hours)  # EUR/MWh
     folder = Path(p.El_price_input_file).parent
-    if is_softlink_folder(folder):
+    link = softlink_settings(folder)
+    if link is not None:
         # PyPSA-Eur soft-link: no grid CO2 intensity per node, and the PyPSA-Eur
         # electricity price already contains the CO2 cost -> no electricity markup
         CO2_emiss_El = pd.DataFrame({"CO2PerMWh": 0.0}, index=hours)
-        DH_external_demand = softlink_dh_demand(folder, hours)
+        if not isinstance(link["NG_price"], str):                       # fixed natural gas price
+            NG_price_year = pd.DataFrame({"NG price EUR/MWh": link["NG_price"]}, index=hours)
+        if link["DH_demand"] == PYPSA_EUR:
+            DH_external_demand = softlink_dh_demand(folder, hours)
+        else:
+            DH_external_demand = _load_native(p.DH_external_demand_input_file, hours, year_agnostic=True)
     else:
         CO2_emiss_El = _load_native(p.CO2emis_input_file, hours)  # t/MWh CO2
         DH_external_demand = _load_native(p.DH_external_demand_input_file, hours, year_agnostic=True)  # MW
@@ -579,40 +586,70 @@ def softlink_dh_demand(folder, hours) -> pd.DataFrame:
     return (shape / shape.max() * peak).to_frame("DH demand MWh")
 
 
-def softlink_inputs(folder, idx, targets_dict) -> dict:
-    """Inputs that a PyPSA-Eur soft-link sets instead of the config (see pypsa_eur_link).
+def softlink_settings(folder, main=None) -> dict | None:
+    """Resolved ``pypsa_eur_link.overrides`` for this data folder, or None without soft-link.
 
-    - ``CO2 cost``: the horizon's system CO2 price (co2_accounting: additional)
-      or 0 (included); ``CO2 cost ref year`` 0. Electricity gets no CO2 markup.
-    - price mode: H2 and methanol sale prices from the node / EU buses; CH4 from
-      the node gas price (NG_based).
-    - ``DH_price_ts``: district heating sale price at the node.
-    - ``pypsa_eur_link``: flags for tariffs and CO2 on vented CO2.
+    ``main`` holds the main-config values used where an override is null
+    (``CO2_cost``, ``CO2_cost_ref_year``). See ``pypsa_eur_link.resolve_overrides``.
     """
+    if not check_activation(pypsa_eur_link, _run_cfg.get("prefix"), folder):
+        return None
     if rfnbos_dict.get("limit") == "emissions":
         raise ValueError("rfnbos_dict.limit: emissions is not available with PyPSA-Eur soft-linked data "
                          "(no grid CO2 intensity per node); use price, unlimited or disconnected")
-    folder = Path(folder)
     scalars = link_scalars(folder)
-    cfg = pypsa_eur_link
+    settings = resolve_overrides(pypsa_eur_link.get("overrides"), scalars, main or {})
+    settings["scalars"] = scalars
+    return settings
+
+
+def softlink_inputs(folder, idx, targets_dict, link, inputs_dict) -> dict:
+    """Inputs that the PyPSA-Eur soft-link sets from ``pypsa_eur_link.overrides``.
+
+    Pops ``price_CH4`` from ``inputs_dict`` when CH4 is sold NG_based.
+    """
+    folder = Path(folder)
+    scalars = link["scalars"]
     out = {
-        "CO2 cost": softlink_co2_cost(scalars, cfg.get("co2_accounting", "additional")),
-        "CO2 cost ref year": 0.0,
-        "pypsa_eur_link": {"tariffs": bool(cfg.get("tariffs", True)),
-                           "co2_tax_vent": bool(cfg.get("co2_tax_vent", True)),
+        "CO2 cost": link["CO2_cost"],
+        "CO2 cost ref year": link["CO2_cost_ref_year"],
+        "pypsa_eur_link": {"tariffs": link["tariffs"], "co2_tax_vent": link["co2_tax_vent"],
                            "node": scalars.get("node"), "planning_year": scalars.get("planning_year")},
     }
 
     def series(filename):
         return _load_native(folder / filename, idx).iloc[:, 0]
 
-    out["DH_price_ts"] = series("DH_price_input.csv")
+    def value(setting, filename):
+        """Price series (EUR/MWh, positive) of a setting, or None to keep the main entry."""
+        if setting == PYPSA_EUR:
+            return series(filename)
+        if setting is None:
+            return None
+        return pd.Series(float(setting), index=idx)
+
+    dh = value(link["DH_price"], "DH_price_input.csv")
+    if dh is not None:
+        out["DH_price_ts"] = dh
+
     if targets_dict["driver"] == "price":
-        out["price_H2"] = (-series("H2_price_input.csv")).to_frame("price_H2")
-        out["price_meoh"] = (-series("Methanol_price_input.csv")).to_frame("price_meoh")
-        out["drop_price_CH4"] = True          # CH4 sold at the node gas price (NG_based)
-    print(f"[pypsa_eur_link] {folder}: node {scalars.get('node')}, CO2 cost {out['CO2 cost']:.1f} EUR/t "
-          f"({cfg.get('co2_accounting', 'additional')}), tariffs {out['pypsa_eur_link']['tariffs']}")
+        for key, filename in (("price_H2", "H2_price_input.csv"), ("price_meoh", "Methanol_price_input.csv")):
+            s = value(link[key], filename)
+            if s is not None:
+                out[key] = (-s).to_frame(key)
+        ch4 = link["price_CH4"]
+        if ch4 == "NG_based":
+            inputs_dict.pop("price_CH4", None)             # gas price + avoided CO2 at CO2 cost
+        elif ch4 == PYPSA_EUR:
+            gas = inputs_dict["NG_price_year"].iloc[:, 0]   # gas price only, no CO2 value
+            out["price_CH4"] = (-gas.reindex(idx)).to_frame("price_CH4")
+        elif ch4 is not None:
+            out["price_CH4"] = pd.Series(-float(ch4), index=idx).to_frame("price_CH4")
+
+    print(f"[pypsa_eur_link] {folder}: node {scalars.get('node')} | CO2 cost {link['CO2_cost']:.1f} EUR/t | "
+          f"tariffs {link['tariffs']} | vent taxed {link['co2_tax_vent']} | gas {link['NG_price']} | "
+          f"H2 {link['price_H2']} | MeOH {link['price_meoh']} | CH4 {link['price_CH4']} | "
+          f"DH price {link['DH_price']} | DH demand {link['DH_demand']}")
     return out
 
 
@@ -1524,13 +1561,11 @@ def prepare_all_inputs(targets_dict: dict, CO2_cost: float,
         }
         inputs_dict.update(price_ts)
 
-    # PyPSA-Eur soft-link: CO2 cost, prices and DH price from the extracted data
+    # PyPSA-Eur soft-link: entries replaced by pypsa_eur_link.overrides
     folder = Path(p.El_price_input_file).parent
-    if is_softlink_folder(folder):
-        link = softlink_inputs(folder, Elspotprices.index, targets_dict)
-        if link.pop("drop_price_CH4", False):
-            inputs_dict.pop("price_CH4", None)
-        inputs_dict.update(link)
+    link = softlink_settings(folder, main={"CO2_cost": CO2_cost, "CO2_cost_ref_year": CO2_cost_ref_year})
+    if link is not None:
+        inputs_dict.update(softlink_inputs(folder, Elspotprices.index, targets_dict, link, inputs_dict))
 
     # Premiums
     inputs_dict['premium_bioCH4'] = float(targets_dict.get('premium_bioCH4', 0.0))
