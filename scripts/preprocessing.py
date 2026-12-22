@@ -179,6 +179,54 @@ def _file_local_year(df, tz) -> int:
     return df.index[len(df) // 2].tz_convert(tz).year
 
 
+def cost_currency_year(cost_path=None) -> int:
+    """Currency year of the technology-data cost file (most common year of its EUR rows).
+
+    technology-data converts its costs to one ``eur_year``; GreenBubble reads it
+    from the file instead of setting it. EUR rows in another year are reported.
+    """
+    costs = pd.read_csv(cost_path or p.cost_path)
+    eur = costs[costs["unit"].str.contains("EUR", na=False) & costs["currency_year"].notna()]
+    years = eur["currency_year"].astype(int)
+    target = int(years.mode().iloc[0])
+    odd = eur[years != target]
+    if len(odd):
+        rows = ", ".join(f"{t} / {q} ({int(y)})" for t, q, y in odd[["technology", "parameter", "currency_year"]].values)
+        print(f"[currency] cost rows not in {target} EUR: {rows}")
+    return target
+
+
+def inflation_factor(from_year: int, to_year: int, file=None) -> float:
+    """Factor converting EUR of ``from_year`` to EUR of ``to_year`` with annual HICP rates.
+
+    Same rule as technology-data (``adjust_for_inflation``): compound the rates of
+    the years after ``from_year`` up to ``to_year``. A missing year raises.
+    """
+    from_year, to_year = int(from_year), int(to_year)
+    if from_year == to_year:
+        return 1.0
+    rates = pd.read_csv(file or p.hicp_inflation_file, sep=";", comment="#", index_col=0).iloc[:, 0]
+    lo, hi = sorted((from_year, to_year))
+    needed = range(lo + 1, hi + 1)
+    missing = [y for y in needed if y not in rates.index]
+    if missing:
+        raise ValueError(f"No HICP inflation rate for {missing} in {file or p.hicp_inflation_file}")
+    growth = float((1 + rates.loc[list(needed)]).prod())
+    return growth if from_year < to_year else 1 / growth
+
+
+def price_currency_factor(price_file) -> float:
+    """Inflation factor for a market-price file in ``.../Inputs_{year}/``, to the cost currency year."""
+    import re
+    m = re.search(r"Inputs_(\d{4})", str(Path(price_file).parent.name))
+    if not m:
+        raise ValueError(f"Cannot read the price year from {price_file}: expected a folder Inputs_{{year}}")
+    year, target = int(m.group(1)), cost_currency_year()
+    factor = inflation_factor(year, target)
+    print(f"[currency] market prices of {year} converted to {target} EUR (x {factor:.4f})")
+    return factor
+
+
 def _load_native(path, snapshots, year_agnostic: bool = False, transform=None):
     """Read one native-resolution CSV and return it on the model snapshots.
 
@@ -560,6 +608,11 @@ def load_input_data():
         else:
             DH_external_demand = _load_native(p.DH_external_demand_input_file, hours, year_agnostic=True)
     else:
+        # market prices are nominal: express them in the currency year of the cost data
+        # (soft-linked prices are already in it, checked in softlink_settings)
+        factor = price_currency_factor(p.El_price_input_file)
+        Elspotprices = Elspotprices * factor
+        NG_price_year = NG_price_year * factor
         CO2_emiss_El = _load_native(p.CO2emis_input_file, hours)  # t/MWh CO2
         DH_external_demand = _load_native(p.DH_external_demand_input_file, hours, year_agnostic=True)  # MW
 
@@ -584,6 +637,21 @@ def softlink_dh_demand(folder, hours) -> pd.DataFrame:
     return (shape / shape.max() * peak).to_frame("DH demand MWh")
 
 
+def check_softlink_currency(scalars, folder) -> None:
+    """Stop unless the PyPSA-Eur prices are in the currency year of the cost data.
+
+    Soft-linked prices are not converted: PyPSA-Eur gives them in the ``eur_year``
+    of its technology-data version, recorded at extraction.
+    """
+    eur, target = scalars.get("eur_year"), cost_currency_year()
+    if eur is None:
+        raise ValueError(f"{folder}: pypsa_eur_link.json has no eur_year (extracted before currency years "
+                         f"were recorded); rerun extract_pypsa_eur")
+    if int(eur) != target:
+        raise ValueError(f"{folder}: PyPSA-Eur prices are in {int(eur)} EUR but the GreenBubble cost data in "
+                         f"{target} EUR; use technology-data with the same eur_year")
+
+
 def softlink_settings(folder, main=None) -> dict | None:
     """Resolved ``pypsa_eur_link.overrides`` for this data folder, or None without soft-link.
 
@@ -596,6 +664,7 @@ def softlink_settings(folder, main=None) -> dict | None:
         raise ValueError("rfnbos_dict.limit: emissions is not available with PyPSA-Eur soft-linked data "
                          "(no grid CO2 intensity per node); use price, unlimited or disconnected")
     scalars = link_scalars(folder)
+    check_softlink_currency(scalars, folder)
     settings = resolve_overrides(pypsa_eur_link.get("overrides"), scalars, main or {})
     settings["scalars"] = scalars
     return settings

@@ -103,6 +103,8 @@ pypsa_eur_link:
   networks: "solved_*.nc"     # networks to extract (glob in networks/); planning year = last 4 digits in the name
   regions: ""                 # onshore-regions GeoJSON in resources/; "" = the only regions_onshore*.geojson
   pypsa_eur_version: ""       # "" = read from the PyPSA-Eur config file in resources/; set to override
+  eur_year: ""                # currency year of the PyPSA-Eur prices; "" = eur_year of its technology-data release (read from GitHub).
+                              # Required when PyPSA-Eur used technology-data "latest": 2025 from v0.14.0, 2020 before
   buses:                      # bus carriers read at the node (PyPSA-Eur names; depend on version and config)
     electricity:      AC
     gas:              gas

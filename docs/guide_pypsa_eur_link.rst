@@ -254,6 +254,13 @@ the main config entry (``null``):
      - District heating demand: the shape of the node's DH load scaled to
        ``options.DH.peak capacity``, or ``null`` (the weather-based profile).
 
+Soft-linked prices are in the currency year of the PyPSA-Eur costs (the
+``eur_year`` of its technology-data release), recorded as ``eur_year`` in
+``pypsa_eur_link.json`` at extraction. They are not converted: the run stops
+if this year differs from the currency year of the GreenBubble cost data (see
+:ref:`economics-real-costs`). When PyPSA-Eur used technology-data ``latest``,
+set ``pypsa_eur_link.eur_year`` before extracting.
+
 The natural gas price is always the node gas price series. GreenBubble buys
 gas at it (plus CO\ :sub:`2` on burning) and sells bio- and e-CH\ :sub:`4` at
 it, plus the premiums. The sale price carries no avoided-CO\ :sub:`2` value:

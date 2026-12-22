@@ -204,3 +204,30 @@ def test_scenario_weights_and_softlink_folder(tmp_path):
     assert is_softlink_folder(folder)
     with pytest.raises(FileNotFoundError):
         scenario_weights("missing", data_dir=tmp_path)
+
+
+# ── currency year ───────────────────────────────────────────────────────────
+from scripts.pypsa_eur_link import resolve_eur_year
+
+
+def test_eur_year_override_and_missing_version():
+    assert resolve_eur_year({"eur_year": 2020}, {"technology_data_version": "v0.16.0"}) == 2020
+    with pytest.raises(ValueError, match="set pypsa_eur_link.eur_year"):
+        resolve_eur_year({"eur_year": ""}, {"technology_data_version": None})
+    with pytest.raises(ValueError, match="not a release"):
+        resolve_eur_year({}, {"technology_data_version": "latest"})
+
+
+def test_eur_year_from_technology_data_release(monkeypatch):
+    import scripts.pypsa_eur_link as pel
+    monkeypatch.setattr(pel, "technology_data_eur_year", lambda v: {"v0.16.0": 2025}[v])
+    assert resolve_eur_year({}, {"technology_data_version": "v0.16.0"}) == 2025
+
+
+@pytest.mark.parametrize("scalars, match", [({}, "rerun extract_pypsa_eur"), ({"eur_year": 2020}, "2020 EUR")])
+def test_softlink_currency_must_match(monkeypatch, scalars, match):
+    import scripts.preprocessing as pp
+    monkeypatch.setattr(pp, "cost_currency_year", lambda: 2025)
+    with pytest.raises(ValueError, match=match):
+        pp.check_softlink_currency(scalars, "data/x/Inputs_2030")
+    pp.check_softlink_currency({"eur_year": 2025}, "data/x/Inputs_2030")   # same year passes

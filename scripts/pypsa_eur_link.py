@@ -110,6 +110,35 @@ def read_pypsa_eur_config(resources_dir: Path) -> dict:
     }
 
 
+TECHNOLOGY_DATA_CONFIG = "https://raw.githubusercontent.com/PyPSA/technology-data/{version}/config.yaml"
+
+
+def technology_data_eur_year(version: str, timeout: float = 30) -> int:
+    """``eur_year`` (currency year of the costs) of a technology-data release, from its config.yaml."""
+    import requests
+    r = requests.get(TECHNOLOGY_DATA_CONFIG.format(version=version), timeout=timeout)
+    r.raise_for_status()
+    year = (yaml.safe_load(r.text) or {}).get("eur_year")
+    if year is None:
+        raise ValueError(f"no eur_year in the config.yaml of technology-data {version}")
+    return int(year)
+
+
+def resolve_eur_year(cfg: dict, provenance: dict) -> int:
+    """Currency year of the PyPSA-Eur prices: ``cfg["eur_year"]`` if set, else that of its technology-data version."""
+    if cfg.get("eur_year"):
+        return int(cfg["eur_year"])
+    version = provenance.get("technology_data_version")
+    if not version or not str(version).startswith("v"):
+        raise ValueError(f"technology-data version of the PyPSA-Eur run is {version!r}, not a release: "
+                         f"set pypsa_eur_link.eur_year (2025 for releases from v0.14.0, 2020 before)")
+    try:
+        return technology_data_eur_year(version)
+    except Exception as err:
+        raise RuntimeError(f"cannot read eur_year of technology-data {version} ({err}); "
+                           f"set pypsa_eur_link.eur_year") from err
+
+
 def find_regions(resources_dir: Path, name: str = "") -> Path:
     """The onshore-regions GeoJSON: ``name`` if given, else the only ``regions_onshore*.geojson``."""
     if name:
@@ -284,6 +313,7 @@ def extract_project(cfg: dict, latitude: float, longitude: float, discount_rate:
     provenance = read_pypsa_eur_config(resources_dir)
     if cfg.get("pypsa_eur_version"):
         provenance["pypsa_eur_version"] = cfg["pypsa_eur_version"]      # config.yaml overrides the file
+    provenance["eur_year"] = resolve_eur_year(cfg, provenance)
     print(f"[pypsa_eur_link] {project}: site ({latitude}, {longitude}) is in node {node!r}; "
           f"{len(networks)} network(s): {sorted(networks)}")
 
