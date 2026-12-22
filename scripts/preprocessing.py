@@ -174,6 +174,54 @@ def _file_local_year(df, tz) -> int:
     return df.index[len(df) // 2].tz_convert(tz).year
 
 
+def cost_currency_year(cost_path=None) -> int:
+    """Currency year of the technology-data cost file (most common year of its EUR rows).
+
+    technology-data converts its costs to one ``eur_year``; GreenBubble reads it
+    from the file instead of setting it. EUR rows in another year are reported.
+    """
+    costs = pd.read_csv(cost_path or p.cost_path)
+    eur = costs[costs["unit"].str.contains("EUR", na=False) & costs["currency_year"].notna()]
+    years = eur["currency_year"].astype(int)
+    target = int(years.mode().iloc[0])
+    odd = eur[years != target]
+    if len(odd):
+        rows = ", ".join(f"{t} / {q} ({int(y)})" for t, q, y in odd[["technology", "parameter", "currency_year"]].values)
+        print(f"[currency] cost rows not in {target} EUR: {rows}")
+    return target
+
+
+def inflation_factor(from_year: int, to_year: int, file=None) -> float:
+    """Factor converting EUR of ``from_year`` to EUR of ``to_year`` with annual HICP rates.
+
+    Same rule as technology-data (``adjust_for_inflation``): compound the rates of
+    the years after ``from_year`` up to ``to_year``. A missing year raises.
+    """
+    from_year, to_year = int(from_year), int(to_year)
+    if from_year == to_year:
+        return 1.0
+    rates = pd.read_csv(file or p.hicp_inflation_file, sep=";", comment="#", index_col=0).iloc[:, 0]
+    lo, hi = sorted((from_year, to_year))
+    needed = range(lo + 1, hi + 1)
+    missing = [y for y in needed if y not in rates.index]
+    if missing:
+        raise ValueError(f"No HICP inflation rate for {missing} in {file or p.hicp_inflation_file}")
+    growth = float((1 + rates.loc[list(needed)]).prod())
+    return growth if from_year < to_year else 1 / growth
+
+
+def price_currency_factor(price_file) -> float:
+    """Inflation factor for a market-price file in ``.../Inputs_{year}/``, to the cost currency year."""
+    import re
+    m = re.search(r"Inputs_(\d{4})", str(Path(price_file).parent.name))
+    if not m:
+        raise ValueError(f"Cannot read the price year from {price_file}: expected a folder Inputs_{{year}}")
+    year, target = int(m.group(1)), cost_currency_year()
+    factor = inflation_factor(year, target)
+    print(f"[currency] market prices of {year} converted to {target} EUR (x {factor:.4f})")
+    return factor
+
+
 def _load_native(path, snapshots, year_agnostic: bool = False, transform=None):
     """Read one native-resolution CSV and return it on the model snapshots.
 
@@ -545,6 +593,10 @@ def load_input_data():
     CF_wind = _load_native(p.CF_wind_input_file, hours)  # MWh/h y
     CF_solar = _load_native(p.CF_solar_input_file, hours)  # MWh/h y
     NG_price_year = _load_native(p.NG_price_year_input_file, hours)  # EUR/MWh
+    # market prices are nominal: express them in the currency year of the cost data
+    factor = price_currency_factor(p.El_price_input_file)
+    Elspotprices = Elspotprices * factor
+    NG_price_year = NG_price_year * factor
     DH_external_demand = _load_native(p.DH_external_demand_input_file, hours, year_agnostic=True)  # MW
 
     return GL_inputs, GL_eff, Elspotprices, CO2_emiss_El, CF_wind, CF_solar, NG_price_year, DH_external_demand

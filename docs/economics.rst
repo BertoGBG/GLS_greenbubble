@@ -229,6 +229,25 @@ them is financially consistent.
 USD-denominated technologies are converted at the ``USD_to_EUR`` exchange
 rate set in ``config.yaml``.
 
+**Currency year.** The base year is the ``eur_year`` of technology-data. GreenBubble
+reads it from the ``currency_year`` column of the cost file (the most common
+year of its EUR rows) and does not set it; changing it means regenerating the
+technology-data outputs. Cost rows in another year are listed in the log.
+
+**Market prices.** Historical electricity spot and natural gas prices are
+nominal, in EUR of their own year. When the inputs load, both are converted
+from the year of their ``Inputs_{year}`` folder to the currency year. The
+factor compounds the annual HICP inflation rates of the years in between,
+the same series and rule technology-data uses for its costs (Eurostat
+``prc_hicp_aind``, European Economic Area aggregate, stored in
+``data/common/hicp_inflation_rate.csv``). For example, 2023 prices are
+multiplied by 1.026 × 1.025 = 1.052 to give 2025 EUR. The CSV files on disk
+stay nominal. A year missing from the series stops the run.
+
+**User inputs.** Fixed prices, premiums, ``CO2_cost``, tariffs and the DH
+price in the configuration files are taken as EUR of the currency year and
+are not converted.
+
 ---
 
 Results

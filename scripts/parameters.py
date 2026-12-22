@@ -57,6 +57,8 @@ technology_data_url = "https://raw.githubusercontent.com/BertoGBG/technology-dat
 cost_folder = "data/technology-data/outputs"
 cost_file = "costs_" + str(year_investment) + ".csv"
 cost_path = os.path.join(cost_folder, cost_file)
+# annual HICP inflation, the series technology-data uses to set its currency year
+hicp_inflation_file = "data/common/hicp_inflation_rate.csv"
 
 # Stored US data
 cost_file_US = "costs_" + str(year_investment) + '_US' + ".csv"
