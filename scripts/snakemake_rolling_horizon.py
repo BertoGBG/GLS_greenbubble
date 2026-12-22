@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 import pypsa
 from scripts import config as c, parameters as p
-from scripts.helpers import prepare_costs
+from scripts.helpers import prepare_costs, add_shared_capacity_constraints
 from scripts.technology_inputs import tech_inputs
 from scripts.delivery_targets import set_delivery_targets, unmet_deliveries, drop_unused_unmet
 
@@ -259,11 +259,20 @@ class _FailedWindows(logging.Handler):
 _failed = _FailedWindows(level=logging.WARNING)
 logging.getLogger("pypsa.optimization.abstract").addHandler(_failed)
 
+# Rolling horizon windows add no custom constraints, by design: capacities are
+# fixed. The one exception is the shared reactor rule, which limits hourly
+# operation across several links (operating modes of one reactor); fixing the
+# capacities alone would let every mode run at its own full capacity at once.
+def _rh_extra_functionality(n, snapshots):
+    add_shared_capacity_constraints(n, n.model, dispatch_only=True)
+
+
 n.optimize.optimize_with_rolling_horizon(
     solver_name=solver,
     horizon=horizon,
     overlap=overlap,
     solver_options=solver_opts,
+    extra_functionality=_rh_extra_functionality,
     include_objective_constant=True,   # explicit; the default flips in PyPSA 2.0
 )
 

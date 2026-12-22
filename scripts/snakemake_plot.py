@@ -13,7 +13,7 @@ import pypsa
 from scripts.helpers import (
     create_folder_if_not_exists, zero_small_capacities,
     tighten_negligible_capacities, unscale_stochastic_duals, load_run_config, apply_run_config_overrides,
-    reallocate_grid_connection_capex,
+    reallocate_grid_connection_capex, reallocate_shared_capacity_capex,
 )
 from scripts.plots import run_plot_and_export
 from scripts import config as c
@@ -48,6 +48,7 @@ unscale_stochastic_duals(n)
 # build_network()'s grid-connection consolidation step). In-memory only, .nc
 # on disk untouched, same as zero_small_capacities above.
 reallocate_grid_connection_capex(n)
+reallocate_shared_capacity_capex(n)
 
 with open(snakemake.input.comp_alloc, "rb") as fh:
     _alloc_payload = pickle.load(fh)
@@ -77,6 +78,7 @@ if c.stochastic["stochastic"] and c.stochastic["EVPI"]:
         zero_small_capacities(n_ws, _zero_th)
         tighten_negligible_capacities(n_ws)
         reallocate_grid_connection_capex(n_ws)
+        reallocate_shared_capacity_capex(n_ws)
         networks_dict[year] = n_ws
 
 plot_folder    = create_folder_if_not_exists(results_folder, "plots")
