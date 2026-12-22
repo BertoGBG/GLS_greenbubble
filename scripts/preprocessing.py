@@ -604,7 +604,7 @@ def softlink_settings(folder, main=None) -> dict | None:
 def softlink_inputs(folder, idx, targets_dict, link, inputs_dict) -> dict:
     """Inputs that the PyPSA-Eur soft-link sets from ``pypsa_eur_link.overrides``.
 
-    Pops ``price_CH4`` from ``inputs_dict`` when CH4 is sold NG_based.
+    CH4 (bio and e) is sold at the node gas price; premiums are added later.
     """
     folder = Path(folder)
     scalars = link["scalars"]
@@ -631,15 +631,12 @@ def softlink_inputs(folder, idx, targets_dict, link, inputs_dict) -> dict:
             s = value(link[key], filename)
             if s is not None:
                 out[key] = (-s).to_frame(key)
-        if link["price_CH4"] == "NG_based":
-            inputs_dict.pop("price_CH4", None)             # gas price + avoided CO2 at CO2 cost
-        else:
-            gas = inputs_dict["NG_price_year"].iloc[:, 0]   # gas price only, the same as buying
-            out["price_CH4"] = (-gas.reindex(idx)).to_frame("price_CH4")
+        gas = inputs_dict["NG_price_year"].iloc[:, 0]       # gas price, the same as buying
+        out["price_CH4"] = (-gas.reindex(idx)).to_frame("price_CH4")
 
     print(f"[pypsa_eur_link] {folder}: node {scalars.get('node')} | CO2 cost {link['CO2_cost']:.1f} EUR/t | "
           f"tariffs {link['tariffs']} | vent taxed {link['co2_tax_vent']} | "
-          f"H2 {link['price_H2']} | MeOH {link['price_meoh']} | CH4 {link['price_CH4']} | "
+          f"H2 {link['price_H2']} | MeOH {link['price_meoh']} | CH4 gas price | "
           f"DH price {link['DH_price']} | DH demand {link['DH_demand']}")
     return out
 

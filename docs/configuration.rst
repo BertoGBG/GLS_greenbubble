@@ -421,7 +421,7 @@ pypsa_eur_link
        CO2_cost_ref_year: 0
        tariffs: false             # null = keep tariffs_dict
        co2_tax_vent: true
-       targets: {price_H2: pypsa_eur, price_meoh: pypsa_eur, price_CH4: NG_based}
+       targets: {price_H2: pypsa_eur, price_meoh: pypsa_eur}
        DH: {price: pypsa_eur, demand: pypsa_eur}
 
 Settings for ``snakemake extract_pypsa_eur``, which writes

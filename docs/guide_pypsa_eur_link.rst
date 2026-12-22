@@ -226,7 +226,7 @@ the main config entry (``null``):
        number (``0`` if they are already part of it), or ``null`` (main
        ``CO2_cost``). Charged on burned gas and, with ``co2_tax_vent``, on
        CO\ :sub:`2` vented to the atmosphere; it also prices CO\ :sub:`2`
-       credits and the CO\ :sub:`2` a biomethane buyer avoids.
+       credits.
    * - ``CO2_cost_ref_year``
      - ``0``
      - Electricity never gets a CO\ :sub:`2` markup with soft-linked data:
@@ -245,13 +245,6 @@ the main config entry (``null``):
    * - ``targets.price_meoh``
      - ``pypsa_eur``
      - Methanol sale price: the EU methanol price series, or ``null``.
-   * - ``targets.price_CH4``
-     - ``NG_based``
-     - CH\ :sub:`4` sale price, from the node gas price series. ``NG_based``:
-       gas price plus the avoided CO\ :sub:`2` at ``CO2_cost``, as PyPSA-Eur
-       values injected biomethane (its upgrading removes CO\ :sub:`2` from the
-       atmosphere). ``pypsa_eur``: the gas price only, the same as for buying
-       gas. Premiums are added as usual.
    * - ``DH.price``
      - ``pypsa_eur``
      - District heating sale price: the ``urban central heat`` price series
@@ -261,9 +254,11 @@ the main config entry (``null``):
      - District heating demand: the shape of the node's DH load scaled to
        ``options.DH.peak capacity``, or ``null`` (the weather-based profile).
 
-The natural gas price is always the node gas price series: GreenBubble buys
-gas at it (plus CO\ :sub:`2` on burning) and derives the CH\ :sub:`4` sale price
-from it. Electricity prices and capacity factors always come from the extracted data.
+The natural gas price is always the node gas price series. GreenBubble buys
+gas at it (plus CO\ :sub:`2` on burning) and sells bio- and e-CH\ :sub:`4` at
+it, plus the premiums. The sale price carries no avoided-CO\ :sub:`2` value:
+the biomethane plant is part of the PyPSA-Eur solution, and the soft-link only
+describes its operation in more detail; it does not displace other supply. Electricity prices and capacity factors always come from the extracted data.
 
 **Methanol.** The EU methanol price excludes the CO\ :sub:`2` of burning the
 methanol, which PyPSA-Eur charges where it is used. It is used as is for now.

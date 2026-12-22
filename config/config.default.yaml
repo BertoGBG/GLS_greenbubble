@@ -130,10 +130,9 @@ pypsa_eur_link:
     CO2_cost_ref_year: 0      # (electricity never gets a CO2 markup with soft-linked data)
     tariffs: false            # grid tariffs and taxes on electricity and gas; null = keep tariffs_dict
     co2_tax_vent: true        # CO2 vented to the atmosphere (CO2 sep to atm) pays CO2_cost
-    targets:                  # sale prices in price mode
+    targets:                  # sale prices in price mode (CH4 always sells at the node gas price + premiums)
       price_H2:   pypsa_eur   # node H2 price series | null
       price_meoh: pypsa_eur   # EU methanol price series | null
-      price_CH4:  NG_based    # NG_based = gas price + avoided CO2 at CO2_cost | pypsa_eur = gas price only (same as buying)
     DH:
       price:  pypsa_eur       # urban central heat price series at the node | null = options.DH price
       demand: pypsa_eur       # node DH load shape scaled to options.DH.peak capacity | null = weather profile

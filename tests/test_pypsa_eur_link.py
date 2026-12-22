@@ -153,16 +153,16 @@ def test_overrides_defaults():
     s = resolve_overrides({}, SCALARS, MAIN)
     assert s == {"CO2_cost": 395.6, "CO2_cost_ref_year": 0.0, "tariffs": False, "co2_tax_vent": True,
                  "price_H2": "pypsa_eur", "price_meoh": "pypsa_eur",
-                 "price_CH4": "NG_based", "DH_price": "pypsa_eur", "DH_demand": "pypsa_eur"}
+                 "DH_price": "pypsa_eur", "DH_demand": "pypsa_eur"}
 
 
 def test_overrides_null_keeps_main_entries():
     s = resolve_overrides({"CO2_cost": 150, "CO2_cost_ref_year": None, "tariffs": None,
-                           "targets": {"price_H2": None, "price_meoh": None, "price_CH4": "pypsa_eur"},
+                           "targets": {"price_H2": None, "price_meoh": None},
                            "DH": {"price": None, "demand": None}}, SCALARS, MAIN)
     assert s["CO2_cost"] == 150.0 and s["CO2_cost_ref_year"] == 80.0       # number / null -> main entry
     assert s["tariffs"] is True                                            # null -> keep tariffs
-    assert s["price_H2"] is None and s["price_meoh"] is None and s["price_CH4"] == "pypsa_eur"
+    assert s["price_H2"] is None and s["price_meoh"] is None 
     assert s["DH_price"] is None and s["DH_demand"] is None
 
 
@@ -173,7 +173,7 @@ def test_overrides_co2_zero_and_null():
 
 @pytest.mark.parametrize("bad", [
     {"CO2_cost": "systm"}, {"tariffs": "no"}, {"co2_tax_vent": None}, {"NG_price": "pypsa_eur"},
-    {"targets": {"price_CH4": "gas"}}, {"targets": {"price_CH4": None}}, {"DH": {"demand": 30}},
+    {"targets": {"price_CH4": "NG_based"}}, {"targets": {"price_CH4": "pypsa_eur"}}, {"DH": {"demand": 30}},
     {"targets": {"price_H2": 100}}, {"DH": {"price": 50}}, {"targets": {"price_meoh": True}},
 ])
 def test_overrides_reject_invalid_values(bad):

@@ -434,12 +434,13 @@ def resolve_overrides(overrides: dict, scalars: dict, main: dict) -> dict:
     main config entry (null). The CO2 cost is the system price (``system``),
     a number, or the main entry (null; ``main``: ``CO2_cost``,
     ``CO2_cost_ref_year``). The natural gas price is always the extracted
-    series, for buying gas and as the basis of the CH4 sale price. Returns:
+    series: GreenBubble buys gas at it and sells bio- and e-CH4 at it (plus
+    the premiums), with no avoided-CO2 value: the biomethane plant is part of
+    the PyPSA-Eur solution, not a displacement of it. Returns:
 
     - ``CO2_cost``, ``CO2_cost_ref_year``: numbers;
     - ``tariffs``, ``co2_tax_vent``: booleans;
     - ``price_H2``, ``price_meoh``: ``"pypsa_eur"`` or None (main);
-    - ``price_CH4``: ``"NG_based"`` (gas price + avoided CO2) or ``"pypsa_eur"`` (gas price only);
     - ``DH_price``: ``"pypsa_eur"`` (DH bus price series) or None (n_options DH price);
     - ``DH_demand``: ``"pypsa_eur"`` or None (the weather-based profile).
     """
@@ -460,6 +461,9 @@ def resolve_overrides(overrides: dict, scalars: dict, main: dict) -> dict:
     if not isinstance(vent, bool):
         raise ValueError(f"pypsa_eur_link.overrides.co2_tax_vent must be true or false, got {vent!r}")
 
+    if "price_CH4" in targets:
+        raise ValueError("pypsa_eur_link.overrides.targets.price_CH4 is no longer an option: CH4 is always "
+                         "sold at the extracted gas price plus the premiums")
     if "NG_price" in o:
         raise ValueError("pypsa_eur_link.overrides.NG_price is no longer an option: the natural gas price "
                          "is always the extracted PyPSA-Eur series")
@@ -472,7 +476,6 @@ def resolve_overrides(overrides: dict, scalars: dict, main: dict) -> dict:
         "co2_tax_vent": vent,
         "price_H2": price("targets.price_H2", targets.get("price_H2", PYPSA_EUR)),
         "price_meoh": price("targets.price_meoh", targets.get("price_meoh", PYPSA_EUR)),
-        "price_CH4": price("targets.price_CH4", targets.get("price_CH4", "NG_based"), ("NG_based", PYPSA_EUR), null=False),
         "DH_price": price("DH.price", dh.get("price", PYPSA_EUR)),
         "DH_demand": price("DH.demand", dh.get("demand", PYPSA_EUR)),
     }
