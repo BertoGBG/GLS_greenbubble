@@ -93,6 +93,37 @@ tariffs_dict:
   NG_dso_tariff:           0.2413
   NG_tso_tariff:           0.00134
 
+# docs: https://gls-greenbubble.readthedocs.io/en/latest/configuration.html#config-pypsa-eur-link
+# Soft-link to solved PyPSA-Eur networks: extract prices, capacity factors and
+# DH loads at the site's node into data/{project}/Inputs_{planning year}/.
+# Run with: snakemake --cores 1 extract_pypsa_eur
+pypsa_eur_link:
+  project: ""                 # folder pypsa-eur/{project}/ with networks/ and resources/
+  networks: "solved_*.nc"     # networks to extract (glob in networks/); planning year = last 4 digits in the name
+  regions: ""                 # onshore-regions GeoJSON in resources/; "" = the only regions_onshore*.geojson
+  pypsa_eur_version: ""       # PyPSA-Eur version that produced the networks (recorded with the data)
+  buses:                      # bus carriers read at the node (PyPSA-Eur names; depend on version and config)
+    electricity:      AC
+    gas:              gas
+    H2:               H2
+    co2_stored:       co2 stored
+    co2_sequestered:  co2 sequestered
+    district_heating: urban central heat
+  eu_location: EU             # location of EU-wide buses
+  eu_buses:
+    methanol: methanol
+    oil:      oil
+  renewables:                 # generator carriers for the capacity factors
+    wind:  onwind
+    solar: solar
+  co2_constraint: CO2Limit-upper   # global constraint whose shadow price is the system CO2 price
+  scenarios:                  # planning year: probability, for stochastic runs (written to scenarios.yaml)
+    2030: 0.30
+    2035: 0.25
+    2040: 0.20
+    2045: 0.15
+    2050: 0.10
+
 # docs: https://gls-greenbubble.readthedocs.io/en/latest/configuration.html#config-optimization
 optimization:
   solver:            highs          # gurobi | highs

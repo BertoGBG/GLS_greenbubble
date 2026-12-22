@@ -368,6 +368,39 @@ cannot make go to the ``unmet delivery`` generator at
 See :ref:`guide-rolling-horizon` for the full workflow, cross-year analysis,
 committable dispatch, and cost comparison outputs.
 
+.. _config-pypsa-eur-link:
+
+pypsa_eur_link
+^^^^^^^^^^^^^^
+
+.. code-block:: yaml
+
+   pypsa_eur_link:
+     project: ""                 # pypsa-eur/{project}/ with networks/ and resources/
+     networks: "solved_*.nc"     # networks to extract; planning year = last 4 digits
+     regions: ""                 # "" = the only regions_onshore*.geojson in resources/
+     pypsa_eur_version: ""       # recorded with the extracted data
+     buses:                      # bus carriers read at the node
+       electricity:      AC
+       gas:              gas
+       H2:               H2
+       co2_stored:       co2 stored
+       co2_sequestered:  co2 sequestered
+       district_heating: urban central heat
+     eu_location: EU
+     eu_buses: {methanol: methanol, oil: oil}
+     renewables: {wind: onwind, solar: solar}
+     co2_constraint: CO2Limit-upper
+     scenarios: {2030: 0.30, 2035: 0.25, 2040: 0.20, 2045: 0.15, 2050: 0.10}
+
+Settings for ``snakemake extract_pypsa_eur``, which writes
+``data/{project}/Inputs_{planning year}/`` from solved PyPSA-Eur networks.
+Buses are found by their ``location`` (the node, or ``eu_location`` for
+EU-wide buses) and ``carrier``; the names depend on the PyPSA-Eur version and
+configuration. ``scenarios`` gives the probability of each planning year for
+stochastic runs; a user file replaces the whole dict. See
+:ref:`guide-pypsa-eur-link`.
+
 .. _config-optimization:
 
 optimization

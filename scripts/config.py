@@ -304,6 +304,7 @@ outputs_folder           = _cfg["outputs_folder"]
 CO2_cost_ref_year        = _cfg["CO2_cost_ref_year"]
 
 rfnbos_dict              = dict(_cfg["rfnbos_dict"])
+pypsa_eur_link           = dict(_cfg.get("pypsa_eur_link") or {})
 
 year_investment          = _cfg["year_investment"]
 _ap_raw                  = _cfg.get("amortization_period", None)

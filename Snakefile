@@ -1,3 +1,4 @@
+import glob
 import re
 from pathlib import Path
 
@@ -157,6 +158,7 @@ include: "rules/build.smk"
 include: "rules/solve.smk"
 include: "rules/plot.smk"
 include: "rules/rolling_horizon.smk"
+include: "rules/pypsa_eur.smk"
 
 
 rule all:

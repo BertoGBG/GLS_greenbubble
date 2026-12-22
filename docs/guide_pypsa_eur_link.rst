@@ -1,0 +1,153 @@
+.. SPDX-FileCopyrightText: Contributors to GreenBubble
+.. SPDX-License-Identifier: CC-BY-4.0
+
+.. _guide-pypsa-eur-link:
+
+PyPSA-Eur Soft-Link
+===================
+
+GreenBubble can take its market data from solved `PyPSA-Eur
+<https://pypsa-eur.readthedocs.io>`_ networks instead of historical energy
+years. The prices and capacity factors then describe a future energy system,
+e.g. the planning horizons 2030–2050 of a myopic PyPSA-Eur run.
+
+The link is one-way (a *soft-link*): GreenBubble reads the results at the
+PyPSA-Eur node that contains the site; it does not feed anything back.
+
+.. note::
+
+   This page covers the **extraction** of the data. Using the extracted data
+   in a GreenBubble run is a later step.
+
+---
+
+Project layout
+--------------
+
+A PyPSA-Eur project is a folder under ``pypsa-eur/`` (git-ignored, so the
+large network files stay local):
+
+.. code-block:: text
+
+   pypsa-eur/
+     myopic_90n_4h_LNG/            # project name
+       networks/
+         solved_2025.nc            # one network per planning horizon
+         ...
+         solved_2050.nc
+       resources/
+         regions_onshore_base_s_90.geojson
+
+The planning year of each network is the last four-digit number in its file
+name. ``resources/`` holds the onshore-regions GeoJSON of the clustered
+network, used to find the site's node.
+
+---
+
+What is extracted
+-----------------
+
+The site (``latitude``, ``longitude`` in ``config.yaml``) is matched to the
+region that contains it (point in polygon; the nearest region if the site is
+just outside all of them, e.g. on the coast). For each network, one folder
+``data/{project}/Inputs_{planning year}/`` is written:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 34 66
+
+   * - File
+     - Content
+   * - ``CF_wind.csv``, ``CF_solar.csv``
+     - Capacity factors of onshore wind and solar at the node
+   * - ``Elspotprices_input.csv``
+     - Electricity price at the node (EUR/MWh)
+   * - ``NG_price_year_input.csv``
+     - Natural gas price at the node (EUR/MWh)
+   * - ``H2_price_input.csv``
+     - Hydrogen price at the node (EUR/MWh)
+   * - ``CO2_stored_price_input.csv``
+     - Price of the ``co2 stored`` bus: captured CO\ :sub:`2` (EUR/t)
+   * - ``CO2_sequestered_price_input.csv``
+     - Price of the ``co2 sequestered`` bus (EUR/t), if it exists at the node
+   * - ``DH_price_input.csv``
+     - Price of the district heating bus (EUR/MWh)
+   * - ``DH_load_input.csv``
+     - Every load on the district heating bus, in MW at the node (not scaled)
+   * - ``Methanol_price_input.csv``, ``Oil_price_input.csv``
+     - EU-wide methanol and oil prices (EUR/MWh)
+   * - ``pypsa_eur_link.json``
+     - System CO\ :sub:`2` price (shadow price of the CO\ :sub:`2` limit,
+       EUR/t), node, network file, weather year, resolution, files not found
+
+``data/{project}/scenarios.yaml`` lists the planning years with their
+probabilities, for stochastic runs.
+
+Prices are bus marginal prices, stored as published. Some can be negative:
+in a network with a binding sequestration limit, the ``co2 stored`` price is
+negative, so adding CO\ :sub:`2` to the store costs money and taking it out
+saves money.
+
+Time series keep the network's resolution (e.g. 4 h) with a UTC index, like
+every other input file. The loader brings them to the model step. All
+planning horizons of a myopic run share one weather year (e.g. 2013); it is
+mapped onto the model year by position, as for historical data.
+
+**Not extracted:** the grid CO\ :sub:`2` intensity. PyPSA-Eur has no such
+quantity per node; deriving it needs flow tracing between nodes. With
+soft-linked data the emission-based RFNBO rule
+(``rfnbos_dict.limit: emissions``) cannot be used.
+
+---
+
+Configuration
+-------------
+
+See :ref:`config-pypsa-eur-link`. The key settings:
+
+.. code-block:: yaml
+
+   pypsa_eur_link:
+     project: myopic_90n_4h_LNG
+     networks: "solved_*.nc"
+     buses:
+       district_heating: urban central heat
+
+Bus and carrier names depend on the PyPSA-Eur version and on its
+configuration (e.g. how industrial heat is split into buses). They are set
+in ``pypsa_eur_link.buses`` and ``renewables``, not in the code.
+
+**PyPSA-Eur version:** the defaults match the test networks in
+``pypsa-eur/myopic_90n_4h_LNG/``. Record the version that produced your
+networks in ``pypsa_eur_link.pypsa_eur_version``; it is saved with the
+extracted data.
+
+---
+
+Running
+-------
+
+.. code-block:: bash
+
+   snakemake --cores 1 extract_pypsa_eur
+
+This writes ``data/{project}/`` and the marker ``data/{project}/.extracted``.
+Each network takes a few seconds to load.
+
+---
+
+Planned
+-------
+
+- Use the extracted data in a GreenBubble run (``run.prefix: {project}``),
+  including the district heating demand scaled to ``DH.peak capacity``.
+- Extraction rules that follow the PyPSA-Eur configuration and version, e.g.
+  which industrial heat bus to read.
+- Grid CO\ :sub:`2` intensity by flow tracing between nodes.
+
+See also
+--------
+
+- :ref:`config-pypsa-eur-link`
+- :ref:`config-general` (``run.prefix``: data scenarios)
+- :ref:`guide-stochastic`

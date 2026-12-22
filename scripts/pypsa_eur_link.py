@@ -1,0 +1,291 @@
+"""Extract GreenBubble input data from solved PyPSA-Eur networks (soft-link).
+
+A PyPSA-Eur **project** is a folder ``pypsa-eur/{project}/`` with:
+
+- ``networks/``  one or more solved networks, e.g. the planning horizons of a
+  myopic run (``solved_2030.nc``, ``solved_2035.nc``, ...);
+- ``resources/`` the onshore-regions GeoJSON of the clustered network.
+
+For the site in ``config.yaml`` (``latitude``, ``longitude``) this module finds
+the PyPSA-Eur node whose region contains it and writes, per network, one
+folder ``data/{project}/Inputs_{planning year}/`` with:
+
+==============================  ===========================================
+file                            content (at the node unless EU-wide)
+==============================  ===========================================
+``CF_wind.csv``                 onshore wind capacity factor
+``CF_solar.csv``                solar capacity factor
+``Elspotprices_input.csv``      electricity price (EUR/MWh)
+``NG_price_year_input.csv``     natural gas price (EUR/MWh)
+``H2_price_input.csv``          hydrogen price (EUR/MWh)
+``CO2_stored_price_input.csv``  value of captured CO2 (EUR/t)
+``CO2_sequestered_price_input.csv``  CO2 sequestration price (EUR/t), if the bus exists
+``DH_price_input.csv``          district heating price (EUR/MWh)
+``DH_load_input.csv``           loads on the district heating bus (MW, unscaled)
+``Methanol_price_input.csv``    methanol price (EUR/MWh), EU-wide bus
+``Oil_price_input.csv``         oil price (EUR/MWh), EU-wide bus
+``pypsa_eur_link.json``         scalars and provenance: system CO2 price,
+                                node, network, weather year, resolution
+==============================  ===========================================
+
+Time series keep the network's native resolution with a UTC index (PyPSA-Eur
+snapshots are UTC), like every other GreenBubble input file; the loader brings
+them to the model step. ``data/{project}/scenarios.yaml`` lists the planning
+years with the probabilities from ``pypsa_eur_link.scenarios``, for stochastic
+runs.
+
+Which buses and carriers are read is set in ``pypsa_eur_link`` in
+``config.yaml``; bus names differ between PyPSA-Eur versions and
+configurations. The grid CO2 intensity is not extracted: PyPSA-Eur has no
+such quantity per node, so the emission-based RFNBO rule cannot be used with
+soft-linked data.
+
+This module only extracts data. Using it in a GreenBubble run is a separate
+step.
+"""
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+import pandas as pd
+import yaml
+
+DATA_DIR = Path("data")
+PYPSA_EUR_DIR = Path("pypsa-eur")
+
+
+# ── Project layout ──────────────────────────────────────────────────────────
+
+def project_dirs(project: str, root: Path = PYPSA_EUR_DIR) -> tuple[Path, Path]:
+    """``(networks dir, resources dir)`` of a PyPSA-Eur project."""
+    base = Path(root) / project
+    return base / "networks", base / "resources"
+
+
+def planning_year(path) -> int:
+    """Planning year of a network: the last four-digit number in its file name."""
+    years = re.findall(r"(?<!\d)(\d{4})(?!\d)", Path(path).stem)
+    if not years:
+        raise ValueError(f"No planning year (four digits) in network file name {Path(path).name!r}")
+    return int(years[-1])
+
+
+def find_networks(networks_dir: Path, pattern: str) -> dict[int, Path]:
+    """``{planning year: network path}`` for the files matching ``pattern``."""
+    found = {}
+    for path in sorted(Path(networks_dir).glob(pattern)):
+        year = planning_year(path)
+        if year in found:
+            raise ValueError(f"Two networks for planning year {year}: {found[year].name}, {path.name}")
+        found[year] = path
+    if not found:
+        raise FileNotFoundError(f"No network matches {pattern!r} in {networks_dir}")
+    return found
+
+
+def find_regions(resources_dir: Path, name: str = "") -> Path:
+    """The onshore-regions GeoJSON: ``name`` if given, else the only ``regions_onshore*.geojson``."""
+    if name:
+        path = Path(resources_dir) / name
+        if not path.exists():
+            raise FileNotFoundError(path)
+        return path
+    found = sorted(Path(resources_dir).glob("regions_onshore*.geojson"))
+    if len(found) != 1:
+        raise FileNotFoundError(
+            f"Expected one regions_onshore*.geojson in {resources_dir}, found {[f.name for f in found]}. "
+            "Set pypsa_eur_link.regions.")
+    return found[0]
+
+
+# ── Node matching ───────────────────────────────────────────────────────────
+
+def match_node(latitude: float, longitude: float, regions_path) -> str:
+    """Name of the region (PyPSA-Eur node) that contains the site.
+
+    Point in polygon; a site just outside every region (e.g. on the coast)
+    gets the nearest region.
+    """
+    import geopandas as gpd
+    from shapely.geometry import Point
+
+    regions = gpd.read_file(regions_path)
+    point = Point(longitude, latitude)                       # GeoJSON order: (lon, lat)
+    match = regions[regions.contains(point)]
+    if match.empty:
+        match = regions.assign(_d=regions.geometry.distance(point)).sort_values("_d").head(1)
+    return str(match.iloc[0]["name"])
+
+
+# ── Reading the network ─────────────────────────────────────────────────────
+
+def bus_at(n, location: str, carrier: str) -> str | None:
+    """Name of the bus with this ``location`` and ``carrier``, or None."""
+    b = n.buses
+    hit = b.index[(b["location"] == location) & (b["carrier"] == carrier)]
+    if len(hit) > 1:
+        raise ValueError(f"Several {carrier!r} buses at {location!r}: {list(hit)}")
+    return hit[0] if len(hit) else None
+
+
+def capacity_factor(n, location: str, carrier: str) -> pd.Series | None:
+    """Capacity factor of ``carrier`` generators at the node.
+
+    Myopic networks hold one generator per build year; their capacity factors
+    are the same, so the first one is used.
+    """
+    g = n.generators
+    names = g.index[(g["carrier"] == carrier) & (g["bus"].map(n.buses["location"]) == location)]
+    names = [x for x in names if x in n.generators_t.p_max_pu]
+    if not names:
+        return None
+    return n.generators_t.p_max_pu[names[0]].rename(carrier)
+
+
+def price(n, bus: str | None) -> pd.Series | None:
+    """Marginal price of a bus (EUR per unit of the bus carrier), or None."""
+    if bus is None or bus not in n.buses_t.marginal_price:
+        return None
+    return n.buses_t.marginal_price[bus].rename(bus)
+
+
+def loads_at(n, bus: str | None) -> pd.DataFrame | None:
+    """Loads on a bus, one column per load, in MW (static loads repeated)."""
+    if bus is None:
+        return None
+    names = n.loads.index[n.loads["bus"] == bus]
+    if not len(names):
+        return None
+    cols = {}
+    for name in names:
+        if name in n.loads_t.p_set:
+            cols[name] = n.loads_t.p_set[name]
+        else:
+            cols[name] = pd.Series(float(n.loads.at[name, "p_set"]), index=n.snapshots)
+    return pd.DataFrame(cols)
+
+
+def global_constraint_price(n, name: str) -> float | None:
+    """Shadow price of a global constraint as a positive number (e.g. EUR/t CO2), or None."""
+    gc = n.global_constraints
+    if name not in gc.index:
+        return None
+    return abs(float(gc.at[name, "mu"]))
+
+
+def resolution_hours(n) -> float:
+    """Snapshot step of the network in hours."""
+    return (n.snapshots[1] - n.snapshots[0]) / pd.Timedelta(hours=1)
+
+
+# ── Extraction ──────────────────────────────────────────────────────────────
+
+def extract(n, node: str, cfg: dict) -> tuple[dict[str, pd.DataFrame], dict]:
+    """Time series (``{file name: frame}``) and scalars for one network at ``node``."""
+    buses = cfg["buses"]
+    series = {}
+
+    def put(filename, s, column):
+        if s is not None:
+            series[filename] = s.to_frame(column) if isinstance(s, pd.Series) else s
+
+    put("CF_wind.csv", capacity_factor(n, node, cfg["renewables"]["wind"]), "CF wind")
+    put("CF_solar.csv", capacity_factor(n, node, cfg["renewables"]["solar"]), "CF solar")
+    put("Elspotprices_input.csv", price(n, bus_at(n, node, buses["electricity"])), "SpotPrice")
+    put("NG_price_year_input.csv", price(n, bus_at(n, node, buses["gas"])), "NG price EUR/MWh")
+    put("H2_price_input.csv", price(n, bus_at(n, node, buses["H2"])), "H2 price EUR/MWh")
+    put("CO2_stored_price_input.csv", price(n, bus_at(n, node, buses["co2_stored"])), "CO2 stored price EUR/t")
+    put("CO2_sequestered_price_input.csv", price(n, bus_at(n, node, buses["co2_sequestered"])),
+        "CO2 sequestered price EUR/t")
+    dh_bus = bus_at(n, node, buses["district_heating"])
+    put("DH_price_input.csv", price(n, dh_bus), "DH price EUR/MWh")
+    put("DH_load_input.csv", loads_at(n, dh_bus), None)
+    eu = cfg["eu_location"]
+    put("Methanol_price_input.csv", price(n, bus_at(n, eu, cfg["eu_buses"]["methanol"])), "Methanol price EUR/MWh")
+    put("Oil_price_input.csv", price(n, bus_at(n, eu, cfg["eu_buses"]["oil"])), "Oil price EUR/MWh")
+
+    missing = [f for f in ("CF_wind.csv", "CF_solar.csv", "Elspotprices_input.csv") if f not in series]
+    if missing:
+        raise ValueError(f"Node {node!r}: could not extract {missing}; check pypsa_eur_link.buses/renewables")
+
+    scalars = {
+        "node": node,
+        "co2_price_EUR_per_t": global_constraint_price(n, cfg["co2_constraint"]),
+        "weather_year": int(n.snapshots[0].year),
+        "resolution_hours": resolution_hours(n),
+        "district_heating_bus": dh_bus,
+        "pypsa_eur_version": cfg.get("pypsa_eur_version") or None,
+        "not_extracted": sorted(set(_expected_files()) - set(series)),
+    }
+    return series, scalars
+
+
+def _expected_files() -> list[str]:
+    return ["CF_wind.csv", "CF_solar.csv", "Elspotprices_input.csv", "NG_price_year_input.csv",
+            "H2_price_input.csv", "CO2_stored_price_input.csv", "CO2_sequestered_price_input.csv",
+            "DH_price_input.csv", "DH_load_input.csv", "Methanol_price_input.csv", "Oil_price_input.csv"]
+
+
+def _to_utc(df: pd.DataFrame) -> pd.DataFrame:
+    idx = pd.DatetimeIndex(df.index)
+    df = df.copy()
+    df.index = idx.tz_localize("UTC") if idx.tz is None else idx.tz_convert("UTC")
+    df.index.name = None
+    return df
+
+
+def write_inputs(folder: Path, series: dict, scalars: dict) -> None:
+    """Write the extracted frames (UTC index, ``;`` separated) and the scalars JSON."""
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    for filename, df in series.items():
+        _to_utc(df).to_csv(folder / filename, sep=";")
+    (folder / "pypsa_eur_link.json").write_text(json.dumps(scalars, indent=1))
+
+
+def extract_project(cfg: dict, latitude: float, longitude: float,
+                    root: Path = PYPSA_EUR_DIR, data_dir: Path = DATA_DIR) -> dict[int, Path]:
+    """Extract every network of ``cfg["project"]``; returns ``{planning year: output folder}``."""
+    import pypsa
+
+    project = cfg["project"]
+    if not project:
+        raise ValueError("pypsa_eur_link.project is empty")
+    networks_dir, resources_dir = project_dirs(project, root)
+    networks = find_networks(networks_dir, cfg["networks"])
+    regions = find_regions(resources_dir, cfg.get("regions", ""))
+    node = match_node(latitude, longitude, regions)
+    print(f"[pypsa_eur_link] {project}: site ({latitude}, {longitude}) is in node {node!r}; "
+          f"{len(networks)} network(s): {sorted(networks)}")
+
+    out = {}
+    for year, path in networks.items():
+        n = pypsa.Network(path)
+        series, scalars = extract(n, node, cfg)
+        scalars.update(network=str(path), regions=str(regions), planning_year=year)
+        folder = Path(data_dir) / project / f"Inputs_{year}"
+        write_inputs(folder, series, scalars)
+        print(f"[pypsa_eur_link]   {year}: {len(series)} files -> {folder}"
+              + (f" (not found: {scalars['not_extracted']})" if scalars["not_extracted"] else ""))
+        out[year] = folder
+
+    write_scenarios(Path(data_dir) / project, sorted(out), cfg.get("scenarios") or {})
+    return out
+
+
+def write_scenarios(project_dir: Path, years: list[int], probabilities: dict) -> None:
+    """``scenarios.yaml``: the extracted planning years and their probabilities.
+
+    Probabilities come from ``pypsa_eur_link.scenarios``; years without one are
+    listed with ``null``. Probabilities are not rescaled.
+    """
+    probs = {int(k): float(v) for k, v in probabilities.items()}
+    content = {
+        "years": years,
+        "probabilities": {y: probs.get(y) for y in years},
+        "note": "probabilities from pypsa_eur_link.scenarios in config.yaml",
+    }
+    Path(project_dir).mkdir(parents=True, exist_ok=True)
+    (Path(project_dir) / "scenarios.yaml").write_text(yaml.safe_dump(content, sort_keys=False))
