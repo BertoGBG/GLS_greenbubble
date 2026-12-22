@@ -14,10 +14,9 @@ e.g. the planning horizons 2030–2050 of a myopic PyPSA-Eur run.
 The link is one-way (a *soft-link*): GreenBubble reads the results at the
 PyPSA-Eur node that contains the site; it does not feed anything back.
 
-.. note::
-
-   This page covers the **extraction** of the data. Using the extracted data
-   in a GreenBubble run is a later step.
+The workflow has two steps: extract the data from the networks
+(``snakemake extract_pypsa_eur``), then run GreenBubble on it
+(``run.prefix: {project}``). See :ref:`pypsa-eur-link-run`.
 
 ---
 
@@ -173,11 +172,80 @@ Each network takes a few seconds to load.
 
 ---
 
+.. _pypsa-eur-link-run:
+
+Running GreenBubble on the extracted data
+-----------------------------------------
+
+Set the data scenario to the project and pick the horizon:
+
+.. code-block:: yaml
+
+   run:
+     prefix: myopic_90n_4h_LNG    # data/myopic_90n_4h_LNG/Inputs_{year}/
+   En_price_year: 2030            # one horizon (deterministic)
+   targets:
+     driver: price
+   pypsa_eur_link:
+     project: myopic_90n_4h_LNG
+     tariffs: true                # false: no grid tariffs or taxes on electricity and gas
+     co2_accounting: additional   # or included
+     co2_tax_vent: true
+
+For all horizons at once, with the weights of ``scenarios.yaml``:
+
+.. code-block:: yaml
+
+   stochastic:
+     stochastic: true
+     scenarios: pypsa_eur_link    # horizons and weights from data/{prefix}/scenarios.yaml
+
+``preprocess_inputs`` downloads nothing for soft-linked folders. In such a run:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 70
+
+   * - Input
+     - Taken from
+   * - Electricity price
+     - The node price. No CO\ :sub:`2` markup: the PyPSA-Eur price already
+       contains the CO\ :sub:`2` cost of the marginal generator, and the grid
+       CO\ :sub:`2` intensity is not available. Grid tariffs and taxes are added
+       unless ``tariffs: false``.
+   * - Natural gas price
+     - The node gas price, plus tariffs unless ``tariffs: false``. Burned gas
+       pays ``CO2 cost`` (below).
+   * - ``CO2 cost``
+     - ``co2_accounting: additional`` (default): the system CO\ :sub:`2` price of
+       the horizon. The plant's direct emissions come on top of the PyPSA-Eur
+       total. ``included``: 0, they are already part of it. It is charged on
+       burned gas and, with ``co2_tax_vent: true``, on CO\ :sub:`2` vented to the
+       atmosphere (``CO2 sep to atm``). It also prices CO\ :sub:`2` credits and
+       the CO\ :sub:`2` a buyer of biomethane avoids.
+   * - Sale prices (price mode)
+     - H\ :sub:`2`: node H\ :sub:`2` price. Methanol: EU methanol price (raw;
+       see below). CH\ :sub:`4`: node gas price plus avoided CO\ :sub:`2`
+       (``NG_based``). Premiums are added as usual.
+   * - District heating
+     - Sale price: the district heating bus price. Demand: the shape of the
+       node's district heating load, scaled so its peak equals
+       ``options.DH.peak capacity``.
+   * - Capacity factors
+     - Onshore wind and solar at the node.
+
+The emission-based RFNBO rule (``rfnbos_dict.limit: emissions``) is refused,
+as there is no grid CO\ :sub:`2` intensity.
+
+**Methanol.** The EU methanol price excludes the CO\ :sub:`2` of burning the
+methanol, which PyPSA-Eur charges where it is used. It is used as is for now.
+
+---
+
 Planned
 -------
 
-- Use the extracted data in a GreenBubble run (``run.prefix: {project}``),
-  including the district heating demand scaled to ``DH.peak capacity``.
+- A CO\ :sub:`2` markup on the methanol sale price (avoided combustion CO\ :sub:`2`).
 - Extraction rules that follow the PyPSA-Eur configuration and version, e.g.
   which industrial heat bus to read.
 - Grid CO\ :sub:`2` intensity by flow tracing between nodes.

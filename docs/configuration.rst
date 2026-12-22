@@ -278,6 +278,12 @@ Enables multi-scenario stochastic optimisation.
      EVPI: true           # compute Expected Value of Perfect Information
      VSS: false           # compute the Value of the Stochastic Solution
 
+``scenarios: pypsa_eur_link`` takes the scenarios from the soft-linked
+PyPSA-Eur project in ``run.prefix``: its planning horizons with the weights
+of ``data/{prefix}/scenarios.yaml``. ``CO2_cost_s`` and
+``CO2_cost_ref_year_s`` are then not used; each horizon's CO\ :sub:`2` cost
+comes from its data (see :ref:`pypsa-eur-link-run`).
+
 When ``stochastic: true``, input data is downloaded for **all scenario years**
 in parallel (one Snakemake job per year) before building the coupled network.
 ``EVPI: true`` adds one deterministic solve per scenario; ``VSS: true`` adds
@@ -409,6 +415,9 @@ pypsa_eur_link
      horizons: [2030, 2035, 2040, 2045, 2050]   # scenarios; the first is the build year
      horizon_length: 5
      weights: discount                          # or {year: weight}
+     tariffs: true                # false = no grid tariffs and taxes on electricity and gas
+     co2_accounting: additional   # additional = direct emissions pay the system CO2 price; included = 0
+     co2_tax_vent: true           # also charge CO2 vented to the atmosphere
 
 Settings for ``snakemake extract_pypsa_eur``, which writes
 ``data/{project}/Inputs_{planning year}/`` from solved PyPSA-Eur networks.

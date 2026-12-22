@@ -702,7 +702,12 @@ def en_market_prices_w_CO2(inputs_dict, tech_costs, n_options):
     Elspotprices   = inputs_dict["Elspotprices"]            # Series or DataFrame
 
     # --- 2. Electricity grid prices (buy/sell) ---
-    el_grid_price, el_grid_sell_price = build_electricity_grid_price_w_tariff(Elspotprices, En_price_year, tariffs_dict)
+    # PyPSA-Eur soft-link with tariffs: false -> wholesale prices only, no tariffs or taxes
+    apply_tariffs = (inputs_dict.get("pypsa_eur_link") or {}).get("tariffs", True)
+    if apply_tariffs:
+        el_grid_price, el_grid_sell_price = build_electricity_grid_price_w_tariff(Elspotprices, En_price_year, tariffs_dict)
+    else:
+        el_grid_price, el_grid_sell_price = Elspotprices.copy(), -Elspotprices
 
     # → FIX: both are DataFrames with one column, so flatten
     el_grid_price = el_grid_price.iloc[:, 0]
@@ -723,7 +728,10 @@ def en_market_prices_w_CO2(inputs_dict, tech_costs, n_options):
     # year — there is nothing already embedded to net out.
     co2_intensity_ng = tech_costs.at["gas", "CO2 intensity"]  # tCO₂/MWh_th
 
-    NG_grid_price, NG_sell_price = build_NG_grid_price_w_tariff(NG_price_year)
+    if apply_tariffs:
+        NG_grid_price, NG_sell_price = build_NG_grid_price_w_tariff(NG_price_year)
+    else:
+        NG_grid_price, NG_sell_price = NG_price_year, NG_price_year
 
     if isinstance(NG_grid_price, pd.DataFrame):
         NG_grid_price = NG_grid_price.iloc[:, 0]

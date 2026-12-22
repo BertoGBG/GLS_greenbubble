@@ -121,6 +121,11 @@ pypsa_eur_link:
   horizons: [2030, 2035, 2040, 2045, 2050]   # planning years used as scenarios; the first is the build year
   horizon_length: 5           # years each horizon stands for
   weights: discount           # discount = weights from discount_rate (see the theory note); or {year: weight}
+  # --- using the extracted data in a run (run.prefix: {project}) ---
+  tariffs: true               # false = no grid tariffs and taxes on electricity and natural gas
+  co2_accounting: additional  # additional = the plant's direct emissions pay the horizon's system CO2 price
+                              # included   = they are already in the PyPSA-Eur total: no CO2 cost
+  co2_tax_vent: true          # also charge CO2 vented to the atmosphere (CO2 pure atm) at that price
 
 # docs: https://gls-greenbubble.readthedocs.io/en/latest/configuration.html#config-shared-capacity
 # Operating modes of one physical reactor: the modes share one capacity, paid once.

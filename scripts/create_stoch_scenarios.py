@@ -23,6 +23,7 @@ import scripts.parameters as p
 import pandas as pd
 from scripts.preprocessing import prepare_all_inputs
 from scripts.helpers import en_market_prices_w_CO2, add_el_grid_import_RFNBOs
+from scripts.prepare_network import product_sale_price
 from pathlib import Path
 import re
 import math
@@ -112,7 +113,7 @@ def create_inputs_per_scenario(n, s, tech_costs, CO2_cost_s, CO2_cost_ref_year_s
     p_CH4 = en_market_prices["CH4_grid_sell_price"].astype(float).interpolate("linear")
     p_max_pu_rfnbos = p_max_pu_rfnbos.reindex(n.snapshots).astype(float)
 
-    return CF_wind, CF_solar, el_price, el_grid_sell_price, NG_price, p_max_pu_rfnbos, p_CH4
+    return CF_wind, CF_solar, el_price, el_grid_sell_price, NG_price, p_max_pu_rfnbos, p_CH4, inputs_dict
 
 
 def patch_timeseries(n, inputs_dict, tech_costs, CO2_cost):
@@ -211,6 +212,8 @@ def create_scenarios(n, scenarios, CO2_cost_s, CO2_cost_ref_year_s, n_flags_OK, 
     dk1_NG_links   = n.links.index[n.links.index.str.contains(r"NG boiler", regex=True)]
     co2_liq_links  = n.links.index[n.links.index.str.contains(r"CO2 Liq seq", regex=True)]
     biochar_links  = n.links.index[n.links.index.str.contains(r"biochar sequestration", regex=True)]
+    vent_links     = [l for l in ("CO2 sep to atm",) if l in n.links.index]
+    dh_links       = [l for l in ("DH_to_DH_grid",) if l in n.links.index]
 
     # Identify sales links
     sale_links_by_product = {}
@@ -231,8 +234,9 @@ def create_scenarios(n, scenarios, CO2_cost_s, CO2_cost_ref_year_s, n_flags_OK, 
     n.set_scenarios(scenarios)
 
     for s in n.scenarios:
-        CF_wind, CF_solar, el_price, el_grid_sell_price, NG_price, p_max_pu_rfnbos, p_CH4 = \
+        CF_wind, CF_solar, el_price, el_grid_sell_price, NG_price, p_max_pu_rfnbos, p_CH4, inputs_s = \
             create_inputs_per_scenario(n, s, tech_costs, CO2_cost_s, CO2_cost_ref_year_s)
+        co2_cost_s = float(inputs_s["CO2 cost"])     # from CO2_cost_s, or the soft-linked horizon
 
         # Solar / wind CFs
         for g in solar_gens:
@@ -248,20 +252,35 @@ def create_scenarios(n, scenarios, CO2_cost_s, CO2_cost_ref_year_s, n_flags_OK, 
         for lk in dk1_NG_links:
             n.links_t.marginal_cost.loc[:, (s, lk)] = NG_price.reindex(n.snapshots)
 
-        # selling links - prices
-        for lk in sale_links_by_product.get("CH4", []):
-            n.links_t.marginal_cost.loc[:, (s, lk)] = p_CH4.reindex(n.snapshots)
+        # selling links - prices of this scenario, premiums included (price mode).
+        # Sale links are grouped by product (bioCH4, eCH4, H2, Methanol).
+        for product, links in sale_links_by_product.items():
+            price = product_sale_price(product, inputs_s, tech_costs, c.n_options, n.snapshots)
+            for lk in links:
+                n.links_t.marginal_cost.loc[:, (s, lk)] = price
+
+        # CO2 vented to the atmosphere (PyPSA-Eur soft-link, co2_tax_vent)
+        if (inputs_s.get("pypsa_eur_link") or {}).get("co2_tax_vent"):
+            for lk in vent_links:
+                n.links_t.marginal_cost.loc[:, (s, lk)] = pd.Series(co2_cost_s, index=n.snapshots)
+
+        # district heating sale (PyPSA-Eur soft-link): price and demand shape of this horizon
+        if "DH_price_ts" in inputs_s:
+            for lk in dh_links:
+                n.links_t.marginal_cost.loc[:, (s, lk)] = -inputs_s["DH_price_ts"].reindex(n.snapshots)
+                dh = inputs_s["DH_external_demand"]["DH demand MWh"].reindex(n.snapshots)
+                n.links_t.p_max_pu.loc[:, (s, lk)] = dh / dh.max() if dh.max() > 0 else dh * 0.0
 
         # RFNBO constraint
         for lk in rfnbos_links:
             n.links_t.p_max_pu.loc[:, (s, lk)] = p_max_pu_rfnbos.reindex(n.snapshots)
 
         # Credits
-        co2_credits = -1 * c.n_options.at["CO2 Liq credits", "enable"] * float(c.n_options.at["CO2 Liq credits", "efficiency"]) * pd.Series(float(CO2_cost_s[s]), index=n.snapshots)
+        co2_credits = -1 * c.n_options.at["CO2 Liq credits", "enable"] * float(c.n_options.at["CO2 Liq credits", "efficiency"]) * pd.Series(co2_cost_s, index=n.snapshots)
         for lk in co2_liq_links:
             n.links_t.marginal_cost.loc[:, (s, lk)] = co2_credits
 
-        biochar_credits = -1 * c.n_options.at["biochar credits", "enable"] * pd.Series(float(CO2_cost_s[s]), index=n.snapshots)
+        biochar_credits = -1 * c.n_options.at["biochar credits", "enable"] * pd.Series(co2_cost_s, index=n.snapshots)
         for lk in biochar_links:
             n.links_t.marginal_cost.loc[:, (s, lk)] = biochar_credits
 

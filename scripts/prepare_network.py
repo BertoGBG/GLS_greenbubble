@@ -2273,6 +2273,37 @@ _PRODUCTS = {
 _PREMIUMS = {"bioCH4": "premium_bioCH4", "eCH4": "premium_eCH4", "Methanol": "premium_eMeOH"}
 
 
+def _as_series(df, snapshots):
+    """1-column DataFrame (or Series) of a price/demand -> float Series on snapshots."""
+    s = (df.iloc[:, 0] if isinstance(df, pd.DataFrame) else df).astype(float)
+    s.index = pd.DatetimeIndex(s.index).tz_localize(None)
+    return s.reindex(snapshots).fillna(0.0)
+
+
+def product_sale_price(product, inputs_dict, tech_costs, n_options, snapshots) -> pd.Series:
+    """Sale price of a product in price mode, premium included (negative = revenue).
+
+    CH4 (bio and e): ``price_CH4`` if given, else the natural gas price plus the
+    CO2 a buyer avoids (NG_based). H2 and methanol: ``price_H2`` / ``price_meoh``.
+    Used by add_targets and, per scenario, by the stochastic set-up.
+    """
+    if product in ("bioCH4", "eCH4"):
+        if "price_CH4" in inputs_dict:
+            price = _as_series(inputs_dict["price_CH4"], snapshots)
+        else:
+            price = en_market_prices_w_CO2(inputs_dict, tech_costs, n_options)["CH4_grid_sell_price"]
+            price = price.reindex(snapshots).ffill()
+    elif product == "H2":
+        price = _as_series(inputs_dict["price_H2"], snapshots)
+    elif product == "Methanol":
+        price = _as_series(inputs_dict["price_meoh"], snapshots)
+    else:
+        raise ValueError(f"No sale price for product {product!r}")
+    if product in _PREMIUMS:
+        price = price - float(inputs_dict.get(_PREMIUMS[product], 0.0))
+    return price
+
+
 def plant_product(plant: str) -> str:
     """Product a plant sells, from its name.
 
@@ -2337,18 +2368,7 @@ def add_targets(n, plant, inputs_dict, tech_costs, n_options, targets_dict):
             weights = n.snapshot_weightings["objective"]
             e_product = float((demand_ts * weights).sum())
             # sale prices are stored negative (revenue); a premium makes them more negative
-            if product in ("bioCH4", "eCH4"):
-                if "price_CH4" in inputs_dict:
-                    price_ts = clean_series(inputs_dict["price_CH4"], n)
-                else:
-                    en_market_prices = en_market_prices_w_CO2(inputs_dict, tech_costs, n_options)
-                    price_ts = en_market_prices["CH4_grid_sell_price"].reindex(n.snapshots).ffill()
-            elif product == "H2":
-                price_ts = clean_series(inputs_dict["price_H2"], n)
-            elif product == "Methanol":
-                price_ts = clean_series(inputs_dict["price_meoh"], n)
-            if product in _PREMIUMS:
-                price_ts = price_ts - float(inputs_dict.get(_PREMIUMS[product], 0.0))
+            price_ts = product_sale_price(product, inputs_dict, tech_costs, n_options, n.snapshots)
 
         return bus_list, demand_ts, price_ts, e_product
 
@@ -2578,10 +2598,15 @@ def add_biogas(n, n_flags, inputs_dict, tech_costs):
                   e_cyclic=False,
                   )
 
+            # PyPSA-Eur soft-link (co2_tax_vent): CO2 vented to the atmosphere pays
+            # the CO2 cost of the run (the horizon's system CO2 price by default)
+            _link = inputs_dict.get("pypsa_eur_link") or {}
+            _vent_cost = float(inputs_dict["CO2 cost"]) if _link.get("co2_tax_vent") else 0.0
             n.add("Link",
                   "CO2 sep to atm",
                   bus0="CO2 sep",
                   bus1="CO2 pure atm",
+                  marginal_cost=_vent_cost,
                   efficiency=1,
                   p_nom_extendable=True)
 
@@ -4516,7 +4541,12 @@ def add_symbiosis(n, n_flags, inputs_dict, tech_costs):
             and str(dh_price_path).strip() not in ("", "null", "None")
         )
 
-        if use_ts_price:
+        if "DH_price_ts" in inputs_dict:
+            # PyPSA-Eur soft-link: sale price of the district heating bus at the node
+            use_ts_price = True
+            dh_ts = inputs_dict["DH_price_ts"].reindex(n.snapshots)
+            flat_price = 0.0
+        elif use_ts_price:
             # Load the CSV, resample to network snapshots and apply as a
             # time-varying marginal cost (negative = revenue for selling heat)
             dh_ts = _load_native(dh_price_path, n.snapshots, year_agnostic=True).iloc[:, 0]

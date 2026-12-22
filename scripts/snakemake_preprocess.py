@@ -9,10 +9,18 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from scripts.preprocessing import preprocess_energy_data
-from scripts import config as c
+from scripts.pypsa_eur_link import is_softlink_folder
 
 year = int(snakemake.wildcards.folder[-4:])  # folder = data/{scenario}/Inputs_{year}
+
+if is_softlink_folder(snakemake.wildcards.folder):
+    # data extracted from PyPSA-Eur (rule extract_pypsa_eur): nothing to download
+    print(f"[preprocess] {snakemake.wildcards.folder}: PyPSA-Eur soft-link data, no download")
+    Path(snakemake.output.done).touch()
+    sys.exit(0)
+
+from scripts.preprocessing import preprocess_energy_data
+from scripts import config as c
 
 # Read DH peak capacity from n_config (options.DH.peak capacity).
 # Falls back to parameters.DH_Skive_Capacity if the key is absent (e.g. old

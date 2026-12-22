@@ -356,3 +356,44 @@ def write_scenarios(project_dir: Path, years: list[int], cfg: dict, discount_rat
     Path(project_dir).mkdir(parents=True, exist_ok=True)
     (Path(project_dir) / "scenarios.yaml").write_text(yaml.safe_dump(content, sort_keys=False))
     return weights
+
+
+# ── Using extracted data in a GreenBubble run ───────────────────────────────
+
+LINK_FILE = "pypsa_eur_link.json"
+
+
+def is_softlink_folder(folder) -> bool:
+    """True if ``folder`` (an ``Inputs_{year}`` folder) holds data extracted from PyPSA-Eur."""
+    return (Path(folder) / LINK_FILE).exists()
+
+
+def link_scalars(folder) -> dict:
+    """Scalars and provenance written with the extracted data (``pypsa_eur_link.json``)."""
+    return json.loads((Path(folder) / LINK_FILE).read_text())
+
+
+def scenario_weights(project: str, data_dir: Path = DATA_DIR) -> dict[str, float]:
+    """``{planning year: weight}`` from ``data/{project}/scenarios.yaml``, keys as strings.
+
+    Used for ``stochastic.scenarios: pypsa_eur_link``.
+    """
+    path = Path(data_dir) / project / "scenarios.yaml"
+    if not path.exists():
+        raise FileNotFoundError(f"{path} not found: run 'snakemake extract_pypsa_eur' first")
+    weights = (yaml.safe_load(path.read_text()) or {}).get("weights") or {}
+    return {str(int(y)): float(w) for y, w in weights.items()}
+
+
+def softlink_co2_cost(scalars: dict, co2_accounting: str) -> float:
+    """CO2 price charged on the plant's own emissions in a soft-linked run.
+
+    ``additional``: the plant's emissions come on top of the PyPSA-Eur total and
+    pay the system CO2 price of the horizon. ``included``: they are already part
+    of the PyPSA-Eur total, so no CO2 cost is added.
+    """
+    if co2_accounting == "included":
+        return 0.0
+    if co2_accounting == "additional":
+        return float(scalars.get("co2_price_EUR_per_t") or 0.0)
+    raise ValueError(f"pypsa_eur_link.co2_accounting must be 'additional' or 'included', got {co2_accounting!r}")

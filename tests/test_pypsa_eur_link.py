@@ -140,3 +140,27 @@ def test_provenance_from_pypsa_eur_config(tmp_path):
     assert prov["technology_data_version"] == "v0.16.0"
     assert prov["annuity_discount_rate"] == 0.07
     assert read_pypsa_eur_config(tmp_path / "nothing") == {"config_file": None}
+
+
+# ── using the extracted data in a run ──────────────────────────────────────
+from scripts.pypsa_eur_link import is_softlink_folder, scenario_weights, softlink_co2_cost
+
+
+def test_co2_cost_modes():
+    scalars = {"co2_price_EUR_per_t": 395.6}
+    assert softlink_co2_cost(scalars, "additional") == pytest.approx(395.6)   # default: pay the system price
+    assert softlink_co2_cost(scalars, "included") == 0.0                     # already in the PyPSA-Eur total
+    with pytest.raises(ValueError):
+        softlink_co2_cost(scalars, "maybe")
+
+
+def test_scenario_weights_and_softlink_folder(tmp_path):
+    write_scenarios(tmp_path / "proj", HORIZONS, {"horizons": HORIZONS, "weights": "discount"}, 0.07)
+    w = scenario_weights("proj", data_dir=tmp_path)
+    assert list(w) == [str(h) for h in HORIZONS] and sum(w.values()) == pytest.approx(1.0)
+    folder = tmp_path / "proj" / "Inputs_2030"
+    assert not is_softlink_folder(folder)
+    write_inputs(folder, {}, {"node": NODE})
+    assert is_softlink_folder(folder)
+    with pytest.raises(FileNotFoundError):
+        scenario_weights("missing", data_dir=tmp_path)

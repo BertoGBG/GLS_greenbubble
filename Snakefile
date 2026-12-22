@@ -92,8 +92,14 @@ OUTDIR          = config["outputs_folder"]
 # Years that need preprocessed inputs: always the main year + all scenario years if stochastic
 _stoch_cfg = config["stochastic"]
 if _stoch_cfg["stochastic"]:
+    _scen = _stoch_cfg["scenarios"]
+    if _scen == "pypsa_eur_link":            # planning horizons of the soft-linked project
+        import sys as _sys0
+        _sys0.path.insert(0, ".")
+        from scripts.pypsa_eur_link import scenario_weights
+        _scen = scenario_weights(str((config.get("run") or {}).get("prefix") or ""))
     PREPROCESS_YEARS = sorted(set(
-        [str(YEAR)] + [str(y) for y in _stoch_cfg["scenarios"].keys()]
+        [str(YEAR)] + [str(y) for y in _scen.keys()]
     ))
 else:
     PREPROCESS_YEARS = [str(YEAR)]
