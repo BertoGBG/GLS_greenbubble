@@ -78,10 +78,34 @@ just outside all of them, e.g. on the coast). For each network, one folder
      - EU-wide methanol and oil prices (EUR/MWh)
    * - ``pypsa_eur_link.json``
      - System CO\ :sub:`2` price (shadow price of the CO\ :sub:`2` limit,
-       EUR/t), node, network file, weather year, resolution, files not found
+       EUR/t), node, network file, weather year, resolution, files not found,
+       and the PyPSA-Eur provenance (see below)
 
-``data/{project}/scenarios.yaml`` lists the planning years with their
-probabilities, for stochastic runs.
+Planning horizons and weights
+-----------------------------
+
+``data/{project}/scenarios.yaml`` lists the planning horizons used as
+scenarios (``pypsa_eur_link.horizons``) and their weights. The plant is built
+in the first horizon and evaluated over its life; each horizon stands for
+``horizon_length`` years. By default (``weights: discount``) the weight of a
+horizon is the share of the discounted years it stands for, at
+``discount_rate``:
+
+.. math::
+
+   w_h = \frac{\sum_{t \in B_h} (1+r)^{-t}}{\sum_{t} (1+r)^{-t}}
+
+With five 5-year horizons from 2030 and :math:`r = 7\,\%` the weights are
+0.352, 0.251, 0.179, 0.128 and 0.091. Used as scenario weights in the
+stochastic model, they make the objective the plant's net present value
+divided by the annuity factor (its equivalent annual value), consistent with
+the annualised capital costs at the same rate. The weights are time weights,
+not probabilities: all horizons happen. Weights can also be set by hand,
+``weights: {2030: 0.3, ...}``.
+
+Several PyPSA-Eur pathways (different technology or policy settings) would
+each get a probability, and each scenario the product of pathway probability
+and horizon weight. Only one pathway is supported for now.
 
 Prices are bus marginal prices, stored as published. Some can be negative:
 in a network with a binding sequestration limit, the ``co2 stored`` price is
@@ -117,10 +141,23 @@ Bus and carrier names depend on the PyPSA-Eur version and on its
 configuration (e.g. how industrial heat is split into buses). They are set
 in ``pypsa_eur_link.buses`` and ``renewables``, not in the code.
 
-**PyPSA-Eur version:** the defaults match the test networks in
-``pypsa-eur/myopic_90n_4h_LNG/``. Record the version that produced your
-networks in ``pypsa_eur_link.pypsa_eur_version``; it is saved with the
-extracted data.
+**Provenance.** If ``resources/`` contains the PyPSA-Eur config of the run
+(``config_full*.yaml``), its PyPSA-Eur version, technology-data version,
+default annuity discount rate, foresight and planning horizons are stored in
+``pypsa_eur_link.json``. ``pypsa_eur_link.pypsa_eur_version`` overrides the
+version from the file.
+
+The defaults match the test networks in ``pypsa-eur/myopic_90n_4h_LNG/``:
+PyPSA-Eur v2026.11.1, myopic 2025--2050, 90 nodes, 4 h, technology-data
+``latest`` (v0.16.0 for that release).
+
+**Currency and discount rate.** PyPSA-Eur annualises each horizon's
+technology costs at 7 % (``costs.fill_values.discount rate``) with the cost
+data of that horizon, in the euro year of technology-data (``eur_year``;
+2025 for v0.16.0). GreenBubble's cost data use the same euro year (its
+technology-data fork has ``eur_year: 2025``) and ``discount_rate: 0.07``, so
+prices and costs are comparable. Check both when using networks from another
+PyPSA-Eur or technology-data version.
 
 ---
 

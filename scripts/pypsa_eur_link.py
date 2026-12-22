@@ -31,8 +31,11 @@ file                            content (at the node unless EU-wide)
 Time series keep the network's native resolution with a UTC index (PyPSA-Eur
 snapshots are UTC), like every other GreenBubble input file; the loader brings
 them to the model step. ``data/{project}/scenarios.yaml`` lists the planning
-years with the probabilities from ``pypsa_eur_link.scenarios``, for stochastic
-runs.
+horizons used as scenarios and their weights: by default discount weights from
+``discount_rate``, so that a plant built in the first horizon is evaluated over
+its life (see :func:`horizon_weights`). The PyPSA-Eur and technology-data
+versions are read from the PyPSA-Eur config file in ``resources/`` and stored
+with the data.
 
 Which buses and carriers are read is set in ``pypsa_eur_link`` in
 ``config.yaml``; bus names differ between PyPSA-Eur versions and
@@ -83,6 +86,28 @@ def find_networks(networks_dir: Path, pattern: str) -> dict[int, Path]:
     if not found:
         raise FileNotFoundError(f"No network matches {pattern!r} in {networks_dir}")
     return found
+
+
+def read_pypsa_eur_config(resources_dir: Path) -> dict:
+    """Provenance from the PyPSA-Eur config file in ``resources/`` (``config_full*.yaml`` first).
+
+    Returns the PyPSA-Eur version, the technology-data (``data.costs``) version,
+    the default discount rate of the annuities, foresight and planning horizons.
+    Missing file or keys give None.
+    """
+    files = sorted(Path(resources_dir).glob("config_full*.y*ml")) or sorted(Path(resources_dir).glob("config*.y*ml"))
+    if not files:
+        return {"config_file": None}
+    cfg = yaml.safe_load(files[0].read_text()) or {}
+    costs = cfg.get("costs") or {}
+    return {
+        "config_file": files[0].name,
+        "pypsa_eur_version": cfg.get("version"),
+        "technology_data_version": ((cfg.get("data") or {}).get("costs") or {}).get("version"),
+        "annuity_discount_rate": (costs.get("fill_values") or {}).get("discount rate"),
+        "foresight": cfg.get("foresight"),
+        "planning_horizons": cfg.get("planning_horizons"),
+    }
 
 
 def find_regions(resources_dir: Path, name: str = "") -> Path:
@@ -216,7 +241,6 @@ def extract(n, node: str, cfg: dict) -> tuple[dict[str, pd.DataFrame], dict]:
         "weather_year": int(n.snapshots[0].year),
         "resolution_hours": resolution_hours(n),
         "district_heating_bus": dh_bus,
-        "pypsa_eur_version": cfg.get("pypsa_eur_version") or None,
         "not_extracted": sorted(set(_expected_files()) - set(series)),
     }
     return series, scalars
@@ -245,7 +269,7 @@ def write_inputs(folder: Path, series: dict, scalars: dict) -> None:
     (folder / "pypsa_eur_link.json").write_text(json.dumps(scalars, indent=1))
 
 
-def extract_project(cfg: dict, latitude: float, longitude: float,
+def extract_project(cfg: dict, latitude: float, longitude: float, discount_rate: float,
                     root: Path = PYPSA_EUR_DIR, data_dir: Path = DATA_DIR) -> dict[int, Path]:
     """Extract every network of ``cfg["project"]``; returns ``{planning year: output folder}``."""
     import pypsa
@@ -257,6 +281,9 @@ def extract_project(cfg: dict, latitude: float, longitude: float,
     networks = find_networks(networks_dir, cfg["networks"])
     regions = find_regions(resources_dir, cfg.get("regions", ""))
     node = match_node(latitude, longitude, regions)
+    provenance = read_pypsa_eur_config(resources_dir)
+    if cfg.get("pypsa_eur_version"):
+        provenance["pypsa_eur_version"] = cfg["pypsa_eur_version"]      # config.yaml overrides the file
     print(f"[pypsa_eur_link] {project}: site ({latitude}, {longitude}) is in node {node!r}; "
           f"{len(networks)} network(s): {sorted(networks)}")
 
@@ -264,28 +291,68 @@ def extract_project(cfg: dict, latitude: float, longitude: float,
     for year, path in networks.items():
         n = pypsa.Network(path)
         series, scalars = extract(n, node, cfg)
-        scalars.update(network=str(path), regions=str(regions), planning_year=year)
+        scalars.update(network=str(path), regions=str(regions), planning_year=year, **provenance)
         folder = Path(data_dir) / project / f"Inputs_{year}"
         write_inputs(folder, series, scalars)
         print(f"[pypsa_eur_link]   {year}: {len(series)} files -> {folder}"
               + (f" (not found: {scalars['not_extracted']})" if scalars["not_extracted"] else ""))
         out[year] = folder
 
-    write_scenarios(Path(data_dir) / project, sorted(out), cfg.get("scenarios") or {})
+    write_scenarios(Path(data_dir) / project, sorted(out), cfg, discount_rate)
     return out
 
 
-def write_scenarios(project_dir: Path, years: list[int], probabilities: dict) -> None:
-    """``scenarios.yaml``: the extracted planning years and their probabilities.
+def horizon_weights(horizons: list[int], horizon_length: int, discount_rate: float) -> dict[int, float]:
+    """Discount weights of planning horizons for a plant built in the first one.
 
-    Probabilities come from ``pypsa_eur_link.scenarios``; years without one are
-    listed with ``null``. Probabilities are not rescaled.
+    Horizon h stands for ``horizon_length`` years from its planning year. With
+    discount factors DF_t = (1+r)^-t, t counted from the first horizon, its
+    weight is the sum of DF_t over its years divided by the sum over all years.
+    The weights sum to one; the objective is then the NPV divided by the
+    annuity factor (equivalent annual value). See the theory note.
     """
-    probs = {int(k): float(v) for k, v in probabilities.items()}
+    if not horizons:
+        return {}
+    start = min(horizons)
+    r = float(discount_rate)
+    block = {h: sum((1 + r) ** -(t - start) for t in range(h, h + horizon_length)) for h in horizons}
+    total = sum(block.values())
+    return {h: block[h] / total for h in sorted(horizons)}
+
+
+def write_scenarios(project_dir: Path, years: list[int], cfg: dict, discount_rate: float) -> dict[int, float]:
+    """``scenarios.yaml``: the planning horizons used as scenarios and their weights.
+
+    ``pypsa_eur_link.horizons`` selects the planning years (those not extracted
+    are dropped with a warning). ``weights: discount`` computes discount weights
+    from ``discount_rate`` and ``horizon_length``; a dict ``{year: weight}``
+    sets them by hand.
+    """
+    wanted = [int(h) for h in (cfg.get("horizons") or years)]
+    missing = [h for h in wanted if h not in years]
+    if missing:
+        print(f"[pypsa_eur_link] WARNING: horizons {missing} have no extracted network; left out")
+    horizons = [h for h in wanted if h in years]
+    length = int(cfg.get("horizon_length", 5))
+    spec = cfg.get("weights", "discount")
+    if spec == "discount":
+        weights = horizon_weights(horizons, length, discount_rate)
+        method = f"discount weights at {discount_rate:g} over {length}-year horizons"
+    elif isinstance(spec, dict):
+        weights = {h: float(spec[h]) for h in horizons if h in spec}
+        method = "set in pypsa_eur_link.weights"
+        if abs(sum(weights.values()) - 1) > 1e-6:
+            print(f"[pypsa_eur_link] WARNING: weights sum to {sum(weights.values()):.4f}, not 1")
+    else:
+        raise ValueError(f"pypsa_eur_link.weights must be 'discount' or a dict, got {spec!r}")
     content = {
-        "years": years,
-        "probabilities": {y: probs.get(y) for y in years},
-        "note": "probabilities from pypsa_eur_link.scenarios in config.yaml",
+        "build_year": horizons[0] if horizons else None,
+        "horizon_length": length,
+        "discount_rate": float(discount_rate),
+        "method": method,
+        "weights": {h: round(w, 6) for h, w in weights.items()},
+        "extracted_years": years,
     }
     Path(project_dir).mkdir(parents=True, exist_ok=True)
     (Path(project_dir) / "scenarios.yaml").write_text(yaml.safe_dump(content, sort_keys=False))
+    return weights

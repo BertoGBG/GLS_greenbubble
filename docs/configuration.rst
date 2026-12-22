@@ -394,7 +394,7 @@ pypsa_eur_link
      project: ""                 # pypsa-eur/{project}/ with networks/ and resources/
      networks: "solved_*.nc"     # networks to extract; planning year = last 4 digits
      regions: ""                 # "" = the only regions_onshore*.geojson in resources/
-     pypsa_eur_version: ""       # recorded with the extracted data
+     pypsa_eur_version: ""       # "" = from the PyPSA-Eur config in resources/
      buses:                      # bus carriers read at the node
        electricity:      AC
        gas:              gas
@@ -406,15 +406,17 @@ pypsa_eur_link
      eu_buses: {methanol: methanol, oil: oil}
      renewables: {wind: onwind, solar: solar}
      co2_constraint: CO2Limit-upper
-     scenarios: {2030: 0.30, 2035: 0.25, 2040: 0.20, 2045: 0.15, 2050: 0.10}
+     horizons: [2030, 2035, 2040, 2045, 2050]   # scenarios; the first is the build year
+     horizon_length: 5
+     weights: discount                          # or {year: weight}
 
 Settings for ``snakemake extract_pypsa_eur``, which writes
 ``data/{project}/Inputs_{planning year}/`` from solved PyPSA-Eur networks.
 Buses are found by their ``location`` (the node, or ``eu_location`` for
 EU-wide buses) and ``carrier``; the names depend on the PyPSA-Eur version and
-configuration. ``scenarios`` gives the probability of each planning year for
-stochastic runs; a user file replaces the whole dict. See
-:ref:`guide-pypsa-eur-link`.
+configuration. ``horizons`` are the planning years used as scenarios;
+``weights: discount`` gives each the share of discounted years it stands for
+at ``discount_rate`` (see :ref:`guide-pypsa-eur-link`).
 
 .. _config-optimization:
 

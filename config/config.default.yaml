@@ -102,7 +102,7 @@ pypsa_eur_link:
   project: ""                 # folder pypsa-eur/{project}/ with networks/ and resources/
   networks: "solved_*.nc"     # networks to extract (glob in networks/); planning year = last 4 digits in the name
   regions: ""                 # onshore-regions GeoJSON in resources/; "" = the only regions_onshore*.geojson
-  pypsa_eur_version: ""       # PyPSA-Eur version that produced the networks (recorded with the data)
+  pypsa_eur_version: ""       # "" = read from the PyPSA-Eur config file in resources/; set to override
   buses:                      # bus carriers read at the node (PyPSA-Eur names; depend on version and config)
     electricity:      AC
     gas:              gas
@@ -118,12 +118,9 @@ pypsa_eur_link:
     wind:  onwind
     solar: solar
   co2_constraint: CO2Limit-upper   # global constraint whose shadow price is the system CO2 price
-  scenarios:                  # planning year: probability, for stochastic runs (written to scenarios.yaml)
-    2030: 0.30
-    2035: 0.25
-    2040: 0.20
-    2045: 0.15
-    2050: 0.10
+  horizons: [2030, 2035, 2040, 2045, 2050]   # planning years used as scenarios; the first is the build year
+  horizon_length: 5           # years each horizon stands for
+  weights: discount           # discount = weights from discount_rate (see the theory note); or {year: weight}
 
 # docs: https://gls-greenbubble.readthedocs.io/en/latest/configuration.html#config-optimization
 optimization:

@@ -8,7 +8,8 @@ import pytest
 import yaml
 
 from scripts.pypsa_eur_link import (bus_at, capacity_factor, extract, find_networks, global_constraint_price,
-                                    loads_at, planning_year, write_inputs, write_scenarios)
+                                    horizon_weights, loads_at, planning_year, read_pypsa_eur_config,
+                                    write_inputs, write_scenarios)
 
 logging.disable(logging.WARNING)
 
@@ -102,7 +103,40 @@ def test_extract_fails_without_core_series():
         extract(_toy(), NODE, cfg)
 
 
-def test_scenarios_file_keeps_given_probabilities(tmp_path):
-    write_scenarios(tmp_path, [2025, 2030], {2030: 0.3, 2035: 0.25})
+HORIZONS = [2030, 2035, 2040, 2045, 2050]
+
+
+def test_horizon_weights_at_7_percent():
+    w = horizon_weights(HORIZONS, 5, 0.07)
+    assert sum(w.values()) == pytest.approx(1.0)
+    assert [round(w[h], 3) for h in HORIZONS] == [0.352, 0.251, 0.179, 0.128, 0.091]
+
+
+def test_horizon_weights_without_discounting_are_equal():
+    assert all(v == pytest.approx(0.2) for v in horizon_weights(HORIZONS, 5, 0.0).values())
+
+
+def test_scenarios_file_with_discount_weights(tmp_path):
+    cfg = {"horizons": HORIZONS, "horizon_length": 5, "weights": "discount"}
+    w = write_scenarios(tmp_path, [2025] + HORIZONS, cfg, 0.07)       # 2025 extracted but not a horizon
     content = yaml.safe_load((tmp_path / "scenarios.yaml").read_text())
-    assert content["probabilities"] == {2025: None, 2030: 0.3}
+    assert content["build_year"] == 2030 and list(content["weights"]) == HORIZONS
+    assert content["weights"][2030] == pytest.approx(w[2030], abs=1e-6)
+
+
+def test_scenarios_file_with_weights_by_hand_and_missing_year(tmp_path):
+    cfg = {"horizons": [2030, 2035, 2060], "weights": {2030: 0.6, 2035: 0.4}}
+    w = write_scenarios(tmp_path, HORIZONS, cfg, 0.07)
+    assert w == {2030: 0.6, 2035: 0.4}                                  # 2060 not extracted: left out
+
+
+def test_provenance_from_pypsa_eur_config(tmp_path):
+    (tmp_path / "config_full_x.yaml").write_text(yaml.safe_dump({
+        "version": "v2026.11.1", "foresight": "myopic", "planning_horizons": [2030, 2035],
+        "costs": {"fill_values": {"discount rate": 0.07}},
+        "data": {"costs": {"source": "archive", "version": "v0.16.0"}}}))
+    prov = read_pypsa_eur_config(tmp_path)
+    assert prov["pypsa_eur_version"] == "v2026.11.1"
+    assert prov["technology_data_version"] == "v0.16.0"
+    assert prov["annuity_discount_rate"] == 0.07
+    assert read_pypsa_eur_config(tmp_path / "nothing") == {"config_file": None}
