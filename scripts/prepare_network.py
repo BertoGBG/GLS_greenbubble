@@ -2265,7 +2265,7 @@ _PRODUCTS = {
     "bioCH4": ("bioCH4 collection", "CH4 delivery", "gas", "CH4_demand"),
     "eCH4": ("eCH4 collection", "CH4 delivery", "gas", "CH4_demand"),
     "H2": ("H2 collection", "H2 delivery", "H2", "H2_input_demand"),
-    "Methanol": ("Methanol collection", "Methanol delivery", "H2", "Methanol_input_demand"),
+    "Methanol": ("Methanol collection", "Methanol delivery", "Methanol", "Methanol_input_demand"),
 }
 
 
