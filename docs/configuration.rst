@@ -43,9 +43,21 @@ General
 
 .. code-block:: yaml
 
-   run_name: H2_meth_dmd_DK
+   run:
+     prefix: ""              # data scenario: data/{prefix}/Inputs_{year}/
+     name: H2_meth_dmd_DK    # run name: outputs/single_analysis/{name}/
+   run_name: H2_meth_dmd_DK  # older key, used when run.name is empty
 
-Short label appended to the output folder name. Keep it concise.
+``run.name`` is a short label for the output folder. Keep it concise.
+``run_name`` still works; ``run.name`` takes precedence when set.
+
+``run.prefix`` selects the **data scenario**: the folder under ``data/``
+that holds one input folder per year, ``data/{prefix}/Inputs_{year}/``. A
+scenario is a location and a set of years with a common data source. Left
+empty, it follows the location: ``DK1_historical`` for ``DK_1``,
+``{zone}_historical`` for other European bidding zones and ``California``
+for US sites, so different locations never share data. Set it to a PyPSA-Eur
+project name to use the data extracted from that project.
 
 .. code-block:: yaml
 
@@ -122,8 +134,9 @@ The zone decides the data source and the input folder:
 All series cover the local calendar year of the zone, from 1 January 00:00 to
 31 December 24:00 local time. The first and last hours of the year are
 therefore included. DST shows only in the time labels. ``DK_1`` data are stored
-in ``data/Inputs_{year}/``. Other zones use ``data/{zone}/Inputs_{year}/``, so
-they never reuse the Danish files. Natural gas prices are the Danish / THE hub
+in ``data/DK1_historical/Inputs_{year}/``. Other zones use
+``data/{zone}_historical/Inputs_{year}/``, so they never reuse the Danish
+files (see ``run.prefix`` in :ref:`config-general`). Natural gas prices are the Danish / THE hub
 series for every zone.
 
 .. code-block:: yaml

@@ -116,7 +116,7 @@ To refresh the data for a specific year::
 
 To re-download all years (stochastic mode)::
 
-   rm -rf data/Inputs_20*/
+   rm -rf data/DK1_historical/Inputs_20*/
    snakemake -j4
 
 

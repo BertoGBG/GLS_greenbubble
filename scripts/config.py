@@ -279,7 +279,10 @@ plt_config = _load_with_override(
 )
 
 # ------  Expose optimization variables with the same name in the model (retro-compatibility)
-run_name                 = _cfg["run_name"]
+run                      = dict(_cfg.get("run") or {})
+run.setdefault("prefix", ""); run.setdefault("name", "")
+# run.name takes precedence; run_name stays for older config files
+run_name                 = run["name"] or _cfg["run_name"]
 CO2_cost                 = _cfg["CO2_cost"]
 
 # Targets

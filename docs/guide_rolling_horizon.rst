@@ -125,7 +125,7 @@ exactly as in the OPT network; only the time series data is replaced.
      network_path: outputs/single_analysis/.../networks/..._OPT.nc
      rh_year: 2019   # dispatch with 2019 wind/solar CFs and electricity prices
 
-The preprocessed inputs for ``rh_year`` (``data/Inputs_2019/``) must exist.
+The preprocessed inputs for ``rh_year`` (e.g. ``data/DK1_historical/Inputs_2024/``) must exist.
 If they do not, Snakemake will run ``preprocess_inputs`` for that year
 automatically before the RH solve.
 
@@ -172,7 +172,7 @@ What changes between years
 --------------------------
 
 When ``rh_year`` differs from ``En_price_year``, the following are replaced
-with data from ``data/Inputs_{rh_year}/``:
+with data from ``data/{scenario}/Inputs_{rh_year}/``:
 
 .. list-table::
    :header-rows: 1

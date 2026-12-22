@@ -23,7 +23,12 @@ if Path("config/config.yaml").exists():
 # but reads purely from config so the full path is known before any rule runs.
 # ---------------------------------------------------------------------------
 
-RUN_DIR = config["run_name"]   # output folder: outputs/single_analysis/{run_name}/
+def run_name_of(cfg) -> str:
+    """run.name if set, else run_name (kept for older config files)."""
+    return (cfg.get("run") or {}).get("name") or cfg["run_name"]
+
+
+RUN_DIR = run_name_of(config)   # output folder: outputs/single_analysis/{run_name}/
 
 def resolution_label(resolution) -> str:
     """Canonical label for the model time step: '15min', '1h', '3h'. Empty/None/False -> '1h'.
@@ -68,7 +73,7 @@ def build_network_name(cfg):
     year = cfg["En_price_year"]
     el   = cfg["max_RE_to_grid"]
     stch = "STC" if cfg["stochastic"]["stochastic"] else "DET"
-    run  = cfg["run_name"]
+    run  = run_name_of(cfg)
 
     resolution = (cfg.get("clustering") or {}).get("temporal", {}).get("resolution", False)
     tr = resolution_label(resolution)

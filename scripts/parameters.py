@@ -12,9 +12,9 @@ scripts.  It is imported as ``p`` throughout the codebase::
 .. note::
    File paths are derived from ``config.yaml`` (via :mod:`scripts.config`)
    and the project location coordinates.  DK_1 sites write to
-   ``data/Inputs_{year}/``, other European bidding zones to
-   ``data/{zone}/Inputs_{year}/`` and US/California locations to
-   ``data/California/Inputs_{year}/``.
+   ``data/{scenario}/Inputs_{year}/``, where the scenario is ``run.prefix``
+   or, if empty, ``DK1_historical`` (DK_1), ``{zone}_historical`` (other
+   European bidding zones) or ``California`` (US locations).
 """
 
 import pandas as pd
@@ -24,6 +24,7 @@ from pathlib import Path
 from scripts.config import En_price_year, year_investment, latitude, longitude, EUR_to_DKK
 from scripts.config import bidding_zone as _bidding_zone_cfg
 from scripts.config import clustering
+from scripts.config import run as _run_cfg
 from scripts.helpers import build_snapshots, is_eu_or_us, find_bidding_zone
 
 
@@ -113,17 +114,27 @@ DH_Tamb_max = 18  # maximum outdoor temp--> capacity Factor = 0
 folder_model_inputs='data' # folder where csv files for model input are saved after the pre-processing
 
 
-def input_data_folder(year, zone):
-    """Folder of the market-data CSVs for ``year`` and bidding ``zone``.
+def data_scenario(zone):
+    """Name of the data scenario: the folder under ``data/`` that holds the input years.
 
-    DK_1 (the GLS default) keeps the committed ``data/Inputs_{year}``. Other
-    European zones get ``data/{zone}/Inputs_{year}``, so they never reuse DK_1 data.
+    ``run.prefix`` in the config if set (e.g. a PyPSA-Eur project name).
+    Otherwise from the location: ``DK1_historical`` for DK_1 (the GLS default),
+    ``{zone}_historical`` for other European bidding zones, ``California`` for US
+    locations, so different locations never share data.
     """
+    prefix = str(_run_cfg.get("prefix") or "").strip()
+    if prefix:
+        return prefix
     if is_eu_or_us(latitude, longitude) == 'US':
-        return f'data/California/Inputs_{year}'
+        return 'California'
     if zone in (None, 'DK_1'):
-        return f'data/Inputs_{year}'
-    return f'data/{zone}/Inputs_{year}'
+        return 'DK1_historical'
+    return f'{zone}_historical'
+
+
+def input_data_folder(year, zone):
+    """Folder of the market-data CSVs for ``year``: ``data/{scenario}/Inputs_{year}``."""
+    return f'data/{data_scenario(zone)}/Inputs_{year}'
 
 
 folder_data = input_data_folder(En_price_year, bidding_zone)

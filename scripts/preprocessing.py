@@ -18,9 +18,10 @@ This module contains two groups of functions:
   years and assembles the ``inputs_dict`` consumed by
   :func:`scripts.prepare_network.build_network`.
 
-All CSV outputs are written to ``data/Inputs_{year}/`` (DK_1 sites),
-``data/{zone}/Inputs_{year}/`` (other European bidding zones) or
-``data/California/Inputs_{year}/`` (US locations), as determined by the
+All CSV outputs are written to ``data/{scenario}/Inputs_{year}/``, where the
+scenario is ``run.prefix`` or, if empty, ``DK1_historical`` (DK_1 sites),
+``{zone}_historical`` (other European bidding zones) or ``California`` (US
+locations), as determined by the
 project coordinates in ``config.yaml`` (see
 :func:`scripts.parameters.input_data_folder`).
 

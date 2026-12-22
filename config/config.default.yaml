@@ -4,6 +4,12 @@
 # docs: https://gls-greenbubble.readthedocs.io/en/latest/configuration.html
 
 # docs: https://gls-greenbubble.readthedocs.io/en/latest/configuration.html#config-general
+run:
+  prefix: ""   # data scenario: input data in data/{prefix}/Inputs_{year}/.
+               # "" = from the location: DK1_historical (DK_1), {zone}_historical
+               # (other bidding zones), California (US). A PyPSA-Eur project name
+               # uses the data extracted from that project (see pypsa_eur_link).
+  name: ""     # run name (output folder); "" = run_name below
 run_name: default
 CO2_cost:          100   # €/t  (applied to fossil emissions from the model, and the diff with ref_year is applied to purchase of energy with emission from external grids)
 CO2_cost_ref_year: 100   # €/t  (set if energy prices already embed a CO₂ tax)

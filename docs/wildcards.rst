@@ -12,18 +12,19 @@ which files to build. GreenBubble currently uses the following wildcards.
 **Used in:** ``preprocess_inputs``
 
 The input-data folder of one energy price year, for which market data is
-downloaded and preprocessed. The folder depends on the site's bidding zone:
-``data/Inputs_{year}`` for DK_1 and ``data/{zone}/Inputs_{year}`` for other
-zones. The year is taken from its last four digits.
+downloaded and preprocessed: ``data/{scenario}/Inputs_{year}``. The scenario
+is ``run.prefix`` or, if empty, follows the location (``DK1_historical``,
+``{zone}_historical``, ``California``). The year is taken from its last four
+digits.
 
 In deterministic mode there is one folder, for ``En_price_year`` from
 ``config.yaml``. In stochastic mode there is one per key in
 ``stochastic.scenarios``. ``preprocessed_marker()`` in ``Snakefile`` builds the
 paths.
 
-**Example values:** ``data/Inputs_2024``, ``data/GB/Inputs_2024``
+**Example values:** ``data/DK1_historical/Inputs_2024``, ``data/GB_historical/Inputs_2024``
 
-**Constraint:** ``data/(\w+/)?Inputs_\d{4}``
+**Constraint:** ``data/[\w.-]+/Inputs_\d{4}``
 
 **Output:** ``{folder}/.preprocessed``
 

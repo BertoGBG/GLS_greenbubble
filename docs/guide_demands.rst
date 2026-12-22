@@ -10,7 +10,7 @@ store** (delivery buffer) is added to the network.
 The demand system is configured entirely in ``config/config.yaml`` under the
 ``targets`` key.  Seasonal profiles for ``profile`` and ``bins_profile`` modes
 are loaded from ``data/common/``, a year-agnostic folder separate from the
-per-year ``data/Inputs_{year}/`` directories.
+per-year ``data/{scenario}/Inputs_{year}/`` directories.
 
 ----
 
@@ -196,7 +196,7 @@ Seasonal profiles
 
 ``profile`` and ``bins_profile`` modes require a reference time series that
 represents the seasonal shape of demand.  Profiles live in ``data/common/``
-(not in the per-year ``data/Inputs_{year}/`` directories) so that:
+(not in the per-year ``data/{scenario}/Inputs_{year}/`` directories) so that:
 
 - the same profile can be reused across any optimization year without
   re-downloading;
