@@ -169,6 +169,21 @@ In **demand mode** (``driver: 'demand'``), annual production targets are fixed c
 In **price mode** (``driver: 'price'``), demands become upper bounds and the model
 maximises revenue at the given prices.
 
+In price mode, incentives can be added on top of the market price, to cover
+the gap between the market price and the production cost:
+
+.. code-block:: yaml
+
+   targets:
+     premium_bioCH4: 40    # €/MWh on top of the CH₄ price, for biomethane
+     premium_eCH4:   120   # €/MWh on top of the CH₄ price, for e-methane
+     premium_eMeOH:  0     # €/MWh on top of price_meoh, for methanol
+
+Each product is sold from its own collection bus (``bioCH4 collection``,
+``eCH4 collection``, ``Methanol collection``) through a sale link priced at
+market price plus premium. All methanol routes use electrolytic hydrogen, so
+all methanol counts as e-methanol and gets ``premium_eMeOH``.
+
 Each product also has a demand **shape** and optional **flexibility store**:
 
 .. code-block:: yaml

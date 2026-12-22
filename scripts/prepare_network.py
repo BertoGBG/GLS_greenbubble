@@ -2259,6 +2259,39 @@ def add_heat_pump(n, n_flags, inputs_dict, tech_costs):
 # ------- BUILD PYPSA NETWORK MAIN FUNCTIONS-------------
 
 
+# Product of each plant: (product, collection bus, delivery bus, bus carrier, demand key).
+# All plants of one product inject into the same collection bus.
+_PRODUCTS = {
+    "bioCH4": ("bioCH4 collection", "CH4 delivery", "gas", "CH4_demand"),
+    "eCH4": ("eCH4 collection", "CH4 delivery", "gas", "CH4_demand"),
+    "H2": ("H2 collection", "H2 delivery", "H2", "H2_input_demand"),
+    "Methanol": ("Methanol collection", "Methanol delivery", "Methanol", "Methanol_input_demand"),
+}
+# Incentive on top of the market price (price mode), from targets in config.yaml.
+# All methanol routes use electrolytic H2, so all methanol counts as e-methanol.
+_PREMIUMS = {"bioCH4": "premium_bioCH4", "eCH4": "premium_eCH4", "Methanol": "premium_eMeOH"}
+
+
+def plant_product(plant: str) -> str:
+    """Product a plant sells, from its name.
+
+    Checked in this order, because names overlap: methanol routes
+    ("methanol from biogas" is methanol, not biomethane), then methanation
+    ("methanation biogas" and "biomethanation" make e-methane), then biogas
+    (biomethane), then electrolysis (hydrogen).
+    """
+    p = plant.lower()
+    if "methanol" in p or "meoh" in p:
+        return "Methanol"
+    if "methanation" in p:
+        return "eCH4"
+    if "biogas" in p:
+        return "bioCH4"
+    if any(k in p for k in ("electrolysis", "aec", "pemec", "soec")):
+        return "H2"
+    raise ValueError(f"Plant {plant!r} is not associated with a product")
+
+
 def add_targets(n, plant, inputs_dict, tech_costs, n_options, targets_dict):
     """Add exogenous energy demands / selling links (CH4, H2, Methanol) and corresponding delivery/storage links.
 
@@ -2289,67 +2322,32 @@ def add_targets(n, plant, inputs_dict, tech_costs, n_options, targets_dict):
         collection bus (bus1 of the plant multilink).  The collection-to-delivery
         link and the Store/Load at [1] are created only once per product.
         """
-        bus_list = None
-        demand_ts = None
+        if driver not in ("price", "demand"):
+            raise ValueError("targets_dict['driver'] must be either 'price' or 'demand'.")
+
+        product = plant_product(plant)
+        collection, delivery, _, demand_key = _PRODUCTS[product]
+        bus_list = [collection, delivery]
+        demand_ts = clean_series(inputs_dict[demand_key], n)
         price_ts = None
         e_product = None
 
         if driver == "price":
-            p_H2   = clean_series(inputs_dict["price_H2"], n)
-            p_meoh = clean_series(inputs_dict["price_meoh"], n)
-
-            if "price_CH4" in inputs_dict:
-                p_CH4 = clean_series(inputs_dict["price_CH4"], n)
-            else:
-                en_market_prices = en_market_prices_w_CO2(inputs_dict, tech_costs, n_options)
-                p_CH4 = en_market_prices["CH4_grid_sell_price"].reindex(n.snapshots).ffill()
-
             weights = n.snapshot_weightings["objective"]
-
-            # Premiums as incentives for e/bio-methane
-            premium_bioCH4 = float(inputs_dict.get('premium_bioCH4', 0.0))
-            premium_eCH4   = float(inputs_dict.get('premium_eCH4', 0.0))
-
-            if "biogas" in plant.lower():
-                bus_list  = ["bioCH4 collection", "CH4 delivery"]
-                demand_ts = clean_series(inputs_dict["CH4_demand"], n)
-                e_product = float((demand_ts * weights).sum())
-                price_ts  = p_CH4 - premium_bioCH4   # price_ts already negative
-
-            if "methanation" in plant.lower():
-                bus_list  = ["eCH4 collection", "CH4 delivery"]
-                demand_ts = clean_series(inputs_dict["CH4_demand"], n)
-                e_product = float((demand_ts * weights).sum())
-                price_ts  = p_CH4 - premium_eCH4
-
-            if any(k in plant.lower() for k in ["electrolysis", "aec", "pemec", "soec"]):
-                bus_list  = ["H2 collection", "H2 delivery"]
-                demand_ts = clean_series(inputs_dict["H2_input_demand"], n)
-                e_product = float((demand_ts * weights).sum())
-                price_ts  = p_H2
-
-            if any(k in plant.lower() for k in ["Methanol", "methanolisation", "meoh"]):
-                bus_list  = ["Methanol collection", "Methanol delivery"]
-                demand_ts = clean_series(inputs_dict["Methanol_input_demand"], n)
-                e_product = float((demand_ts * weights).sum())
-                price_ts  = p_meoh
-
-        elif driver == "demand":
-            if "biogas" in plant.lower():
-                bus_list  = ["bioCH4 collection", "CH4 delivery"]
-                demand_ts = clean_series(inputs_dict["CH4_demand"], n)
-            if "methanation" in plant.lower():
-                bus_list  = ["eCH4 collection", "CH4 delivery"]
-                demand_ts = clean_series(inputs_dict["CH4_demand"], n)
-            if any(k in plant.lower() for k in ["electrolysis", "aec", "pemec", "soec"]):
-                bus_list  = ["H2 collection", "H2 delivery"]
-                demand_ts = clean_series(inputs_dict["H2_input_demand"], n)
-            if any(k in plant.lower() for k in ["Methanol", "methanolisation", "meoh"]):
-                bus_list  = ["Methanol collection", "Methanol delivery"]
-                demand_ts = clean_series(inputs_dict["Methanol_input_demand"], n)
-
-        else:
-            raise ValueError("targets_dict['driver'] must be either 'price' or 'demand'.")
+            e_product = float((demand_ts * weights).sum())
+            # sale prices are stored negative (revenue); a premium makes them more negative
+            if product in ("bioCH4", "eCH4"):
+                if "price_CH4" in inputs_dict:
+                    price_ts = clean_series(inputs_dict["price_CH4"], n)
+                else:
+                    en_market_prices = en_market_prices_w_CO2(inputs_dict, tech_costs, n_options)
+                    price_ts = en_market_prices["CH4_grid_sell_price"].reindex(n.snapshots).ffill()
+            elif product == "H2":
+                price_ts = clean_series(inputs_dict["price_H2"], n)
+            elif product == "Methanol":
+                price_ts = clean_series(inputs_dict["price_meoh"], n)
+            if product in _PREMIUMS:
+                price_ts = price_ts - float(inputs_dict.get(_PREMIUMS[product], 0.0))
 
         return bus_list, demand_ts, price_ts, e_product
 
@@ -2450,34 +2448,10 @@ def add_targets(n, plant, inputs_dict, tech_costs, n_options, targets_dict):
     bus_list, demand_ts, price_ts, e_product = build_bus_list_demand_or_price(driver, plant)
 
     product_bus = bus_list[0]
-
-    if bus_list is None:
-        raise ValueError(f"Could not determine product for plant='{plant}' (driver={driver}).")
-    # ==============================================================
-    # 1. bioCH4 / eCH4
-    # ==============================================================
-    if "biogas" in plant.lower():
-        n = add_targets_per_product(n, driver=driver, product='bioCH4', carrier='gas', unit='MW',
-                                    bus_list=bus_list, demand_ts=demand_ts, price_ts=price_ts, e_product=e_product)
-
-    elif "methanation" in plant.lower():
-        n = add_targets_per_product(n, driver=driver, product='eCH4', carrier='gas', unit='MW',
-                                    bus_list=bus_list, demand_ts=demand_ts, price_ts=price_ts, e_product=e_product)
-
-    # ==============================================================
-    # 2. HYDROGEN
-    # ==============================================================
-    elif any(k in plant.lower() for k in ["electrolysis", "aec", "pemec", "soec"]):
-        n = add_targets_per_product(n, driver = driver, product = 'H2', carrier = 'H2', unit = 'MW', bus_list = bus_list, demand_ts = demand_ts, price_ts = price_ts, e_product = e_product)
-
-    # ==============================================================
-    # 3. METHANOL
-    # ==============================================================
-    elif any(k in plant.lower() for k in ["Methanol", "methanolisation", "meoh"]):
-        n = add_targets_per_product(n, driver = driver, product = 'Methanol', carrier = 'H2', unit = 'MW', bus_list = bus_list, demand_ts = demand_ts, price_ts = price_ts, e_product = e_product)
-
-    else:
-        raise ValueError("Plant not associate with a valid product/target")
+    product = plant_product(plant)
+    carrier = _PRODUCTS[product][2]
+    n = add_targets_per_product(n, driver=driver, product=product, carrier=carrier, unit='MW',
+                                bus_list=bus_list, demand_ts=demand_ts, price_ts=price_ts, e_product=e_product)
 
     return n, product_bus
 
@@ -3648,8 +3622,8 @@ def add_meoh(n, n_flags, inputs_dict, tech_costs):
         meoh_buses.at['Heat MT', b] = _b_heat[0]
         meoh_buses.at['Heat DH', b] = _b_heat[1]
         meoh_buses.at['Heat LT', b] = _b_heat[2]
-        # same product bus as methanolisation: add_targets keys on the plant name
-        n, _b_product = add_targets(n, plant='methanolisation', inputs_dict=inputs_dict,
+        # same product (Methanol) and collection bus as methanolisation, see plant_product
+        n, _b_product = add_targets(n, plant='methanol from biogas', inputs_dict=inputs_dict,
                                     tech_costs=tech_costs, n_options=n_options,
                                     targets_dict=targets_dict)
         meoh_buses.at['product bus', b] = _b_product

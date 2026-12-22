@@ -37,7 +37,8 @@ The site meets the outside world at these interfaces:
      - Delivery to an off-taker, as an annual target or at a price.
    * - Methanol
      - sell
-     - As above, and the destination of both methanol routes.
+     - As above, and the destination of both methanol routes, at the
+       methanol price plus the e-methanol premium.
    * - District heating
      - sell
      - Surplus heat off-take, disabled by default (``options.DH``).
