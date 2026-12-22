@@ -38,7 +38,8 @@ from scripts.config import (n_options,
                             year_investment,
                             amortization_period,
                             clustering,
-                            rolling_horizon)
+                            rolling_horizon,
+                            shared_capacity)
 import warnings as _warnings
 from scripts.technology_inputs import symbiosis_n, mixture_database
 from scripts.delivery_targets import add_unmet_generators
@@ -4703,6 +4704,95 @@ def _apply_exi_residual_costs(n):
 
 
 # BUILD THE NETWORK
+def consolidate_shared_capacity(n, tech_costs, groups):
+    """Let operating modes of one physical reactor share a single capacity.
+
+    Each group lists links that are modes of the same reactor (e.g. biogas and
+    CO2 feed of a biomethanation reactor), as a list or as
+    ``{"modes": [...], "k": {mode: value}}``. A mode's reactor use per MW at
+    bus0 is ``k = cost(mode) / cost(reference)``: the capital cost per MW the
+    build gave each mode's extendable link, without its n_config cost factor.
+    The reference is the mode with the highest cost per MW (k = 1). Both
+    methanation types already scale this cost with the reactor inlet gas flow
+    (technology data for biomethanation, ``vol_ratio`` in
+    ``add_cat_methanation_CO2_cap_exp``), so ``k`` is the ratio of inlet flows.
+    An explicit ``k`` in the config overrides this. A group where a mode has no
+    extendable link (existing capacity only) has no build cost to compare, so
+    it needs an explicit ``k`` for that mode.
+
+    The highest-k extendable mode pays the reactor; the other extendable modes
+    get ``capital_cost = 0``. Existing ``EXI_`` links keep their own costs and
+    count as existing reactor capacity. ``add_shared_capacity_constraints``
+    (helpers.py) then adds, at solve time:
+
+    - reactor use:  sum_l k_l * p_l(t) <= sum_c k_c * P_c   for every snapshot
+      (l: all mode links, c: paying link and EXI_ links);
+    - tied sizes:   k_l * P_l = k_payer * P_payer  for the other extendable modes.
+
+    The groups are stored in ``n.meta["shared_capacity"]``. A group with fewer
+    than two modes in the network is skipped.
+    """
+    n.meta = getattr(n, "meta", {}) or {}
+    out = {}
+    for group, spec_in in (groups or {}).items():
+        if isinstance(spec_in, dict):
+            modes, k_given = spec_in["modes"], dict(spec_in.get("k") or {})
+        else:
+            modes, k_given = list(spec_in), {}
+        present = {}
+        for mode in modes:
+            links = [l for l in (mode, f"EXI_{mode}") if l in n.links.index]
+            if links:
+                present[mode] = links
+        if len(present) < 2:
+            continue
+        def _unit_cost(mode):
+            """Capital cost per MW of the mode's extendable link, without its cost factor."""
+            factor = 1.0
+            if mode in n_config.index and "cost factor" in n_config.columns:
+                f = n_config.at[mode, "cost factor"]
+                factor = float(f) if pd.notna(f) and float(f) > 0 else 1.0
+            return float(n.links.at[mode, "capital_cost"]) / factor
+
+        built = [m for m in present if m in n.links.index and bool(n.links.at[m, "p_nom_extendable"])]
+        missing = [m for m in present if m not in built and m not in k_given]
+        if missing:
+            raise ValueError(
+                f"[shared_capacity] {group}: {missing} have no extendable link, so k cannot be "
+                f"taken from their capital cost. Set it in config.yaml, e.g. "
+                f"shared_capacity: {{{group}: {{modes: {list(modes)}, k: {{{missing[0]}: <value>}}}}}}")
+        costs = {m: _unit_cost(m) for m in built}
+        ref_cost = max(costs.values()) if costs else 1.0
+        k = {m: float(k_given[m]) if m in k_given else costs[m] / ref_cost for m in present}
+        if max(k.values()) > 1 + 1e-9:
+            raise ValueError(f"[shared_capacity] {group}: k must be <= 1 (reference mode = 1), got {k}")
+
+        use, capacity = {}, {}
+        extendable = []
+        for mode, links in present.items():
+            for l in links:
+                use[l] = k[mode]
+                if l.startswith("EXI_"):
+                    capacity[l] = k[mode]
+                elif bool(n.links.at[l, "p_nom_extendable"]):
+                    extendable.append(l)
+        tied = {}
+        payer = None
+        if extendable:
+            payer = max(extendable, key=lambda l: use[l])
+            capacity[payer] = use[payer]
+            for l in extendable:
+                if l != payer:
+                    n.links.at[l, "capital_cost"] = 0.0
+                    tied[l] = use[l]
+        out[group] = {"use": use, "capacity": capacity, "tied": tied, "payer": payer}
+        print(f"[shared_capacity] {group}: reactor use per MW at bus0 "
+              + ", ".join(f"{l} {v:.3f}" for l, v in use.items())
+              + (f"; paid by {payer!r}" if payer else ""))
+    n.meta["shared_capacity"] = out
+    return out
+
+
 def build_network(tech_costs, inputs_dict, n_flags, n_options, p,
                   costs_dir: str | None = None,
                   USD_to_EUR: float | None = None,
@@ -4792,6 +4882,10 @@ def build_network(tech_costs, inputs_dict, n_flags, n_options, p,
         network.meta["consolidated_grid_connection"] = True
     else:
         network.meta["consolidated_grid_connection"] = False
+
+    # Operating modes of one reactor (e.g. biogas / CO2 biomethanation) share a
+    # single capacity, paid once; see consolidate_shared_capacity.
+    consolidate_shared_capacity(network, tech_costs, shared_capacity)
 
     # Fix agent allocation for the site-wide grid-connection components: they're
     # not meaningfully "owned" by whichever add_XXX() happened to run first and

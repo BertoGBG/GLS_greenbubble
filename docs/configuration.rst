@@ -370,6 +370,44 @@ cannot make go to the ``unmet delivery`` generator at
 See :ref:`guide-rolling-horizon` for the full workflow, cross-year analysis,
 committable dispatch, and cost comparison outputs.
 
+.. _config-shared-capacity:
+
+shared_capacity
+^^^^^^^^^^^^^^^
+
+.. code-block:: yaml
+
+   shared_capacity:
+     biomethanation:        [biomethanation, biomethanation CO2]
+     catalytic methanation: [methanation biogas, methanation CO2]
+
+Some technologies are modelled as several links that are operating modes of
+one physical reactor. Biomethanation fed with biogas and biomethanation fed
+with pure CO\ :sub:`2` are the two ends of the gas composition the same
+reactor can see. Each group lists the ``n_config`` technologies of one
+reactor.
+
+The modes of a group share one capacity, which is paid once. A mode's
+reactor use per MW at ``bus0`` (H\ :sub:`2` input) is the ratio of the
+modes' capital costs: ``k = cost(mode) / cost(reference)``. The reference
+is the mode with the highest cost per MW, so it has ``k = 1``. The costs
+already scale with the reactor inlet gas flow: biomethanation from
+technology data (``k = 1216/1552 = 0.784`` for the CO\ :sub:`2` mode),
+catalytic methanation from ``vol_ratio`` in
+``add_cat_methanation_CO2_cap_exp`` (``k = 0.774``). So a mode run alone
+costs the same as with separate reactors. A group can set ``k`` explicitly
+as a dict with ``modes`` and ``k``.
+
+In every snapshot the modes together use at most the reactor capacity. Run
+alternately, the reactor is sized for the larger mode. Run at the same time,
+it is sized for the sum. See :ref:`cc-shared-reactor` for the constraints.
+
+Existing capacity (``initial capacity`` of each mode, ``EXI_`` links) counts
+as separate existing reactors that the modes can also share.
+
+A user ``config.yaml`` replaces the whole block. ``shared_capacity: {}``
+models every mode as its own reactor, as before this option existed.
+
 .. _config-optimization:
 
 optimization

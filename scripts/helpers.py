@@ -1786,6 +1786,8 @@ def build_model_solve_network(
 
     add_grid_connection_shared_capacity_constraint(n, m)
 
+    add_shared_capacity_constraints(n, m)
+
     add_custom_constraints_stores(n, m, n_config=n_config)
 
     assert_unique_component_names(n)
@@ -2201,6 +2203,124 @@ def reallocate_grid_connection_capex(n, tolerance: float = 0.01):
         )
 
     n.links.at[shared_import_link, "capital_cost"] = 0.0
+
+
+def _constraint_label(group):
+    """Constraint-name fragment for a shared-capacity group."""
+    return str(group).replace(" ", "_")
+
+
+def add_shared_capacity_constraints(n, m, dispatch_only=False, warn=True):
+    """Operating modes of one reactor share its capacity (see ``consolidate_shared_capacity``).
+
+    For every group in ``n.meta["shared_capacity"]`` this adds:
+
+    1. ``shared_capacity__<group>``, one row per snapshot (and scenario):
+       ``sum_l k_l * p_l(t) <= sum_c k_c * P_c``.
+       The modes together never use more reactor than exists.
+    2. ``shared_capacity_tie__<group>__<link>``, one row per tied mode:
+       ``k_l * P_l = k_payer * P_payer``, so each mode's capacity shows what the
+       reactor can do in that mode. Skipped with ``dispatch_only=True``.
+
+    ``dispatch_only=True`` is for rolling horizon windows: capacities are fixed
+    there, so only the per-snapshot rule 1 is needed. Missing links or variables
+    skip a group with a warning; nothing raises.
+    """
+    def _skip(msg):
+        if warn:
+            warnings.warn(f"[shared_capacity] {msg} (skipping)", RuntimeWarning, stacklevel=3)
+
+    groups = (getattr(n, "meta", None) or {}).get("shared_capacity") or {}
+    if not groups:
+        return
+    if "Link-p" not in m.variables:
+        return _skip("no Link-p variable in the model")
+    p = m.variables["Link-p"]
+    p_names = {(k[-1] if isinstance(k, tuple) else k) for k in p.coords["name"].values}
+    p_nom = m.variables["Link-p_nom"] if "Link-p_nom" in m.variables else None
+    ext_names = set() if p_nom is None else set(p_nom.coords["name"].values)
+
+    # fixed capacity of a link (stochastic networks index links by (scenario, name))
+    static_name = n.links.index.get_level_values(-1)
+    def _fixed_p_nom(link):
+        return float(n.links["p_nom"][static_name == link].iloc[0])
+
+    for group, spec in groups.items():
+        label = _constraint_label(group)
+        missing = [l for l in spec["use"] if l not in p_names]
+        if missing:
+            _skip(f"{group}: no dispatch variable for {missing}")
+            continue
+
+        lhs = None
+        for link, k in spec["use"].items():
+            term = float(k) * p.sel(name=link, drop=True)
+            lhs = term if lhs is None else lhs + term
+        rhs_const = 0.0
+        for link, k in spec["capacity"].items():
+            if link in ext_names:
+                lhs = lhs - float(k) * p_nom.sel(name=link, drop=True)
+            else:
+                rhs_const += float(k) * _fixed_p_nom(link)
+        m.add_constraints(lhs <= rhs_const, name=f"shared_capacity__{label}")
+
+        if dispatch_only:
+            continue
+        payer = spec.get("payer")
+        for link, k in (spec.get("tied") or {}).items():
+            if payer not in ext_names or link not in ext_names:
+                continue
+            m.add_constraints(
+                float(k) * p_nom.sel(name=link, drop=True)
+                - float(spec["use"][payer]) * p_nom.sel(name=payer, drop=True) == 0,
+                name=f"shared_capacity_tie__{label}__{_constraint_label(link)}",
+            )
+
+
+def reallocate_shared_capacity_capex(n):
+    """Reporting only: split each shared reactor's cost over its modes by reactor use.
+
+    The paying link carries the whole reactor cost in the optimisation. For
+    per-technology results (LCOP, payback, cost tables), each extendable mode
+    gets the share ``sum_t w_t k_l p_l(t) / sum_t w_t sum_j k_j p_j(t)`` of that
+    cost, so a mode that never runs carries none. ``EXI_`` links keep their own
+    costs. In stochastic networks the capacity is shared by all scenarios, so
+    dispatch is weighted by scenario probability and the same split is written
+    to every scenario's row. Mutates ``n`` in memory only. No-op without
+    ``n.meta["shared_capacity"]``.
+    """
+    groups = (getattr(n, "meta", None) or {}).get("shared_capacity") or {}
+    if not groups:
+        return
+    stochastic = isinstance(n.links.index, pd.MultiIndex)
+    w_t = n.snapshot_weightings["generators"]
+    p0 = n.links_t.p0
+    if stochastic:
+        w_s = n.scenario_weightings["weight"]
+        w_s = w_s / w_s.sum()
+        p0 = sum(p0.xs(s, axis=1, level=0) * float(w) for s, w in w_s.items())
+    names = n.links.index.get_level_values(-1)
+
+    def _rows(link):
+        return n.links.index[names == link]
+
+    for group, spec in groups.items():
+        payer = spec.get("payer")
+        if payer is None or not len(_rows(payer)):
+            continue
+        links = [payer] + [l for l in (spec.get("tied") or {}) if len(_rows(l))]
+        use = {l: float(spec["use"][l] * (p0[l].clip(lower=0) * w_t).sum()) if l in p0 else 0.0
+               for l in links}
+        total_use = sum(use.values())
+        if total_use <= 0:
+            continue
+        payer_row = n.links.loc[_rows(payer)[0]]
+        total_capex = float(payer_row["capital_cost"] * payer_row["p_nom_opt"])
+        for l in links:
+            rows = _rows(l)
+            cap = float(n.links.loc[rows[0], "p_nom_opt"])
+            n.links.loc[rows, "capital_cost"] = (
+                total_capex * use[l] / total_use / cap if cap > 1e-9 else 0.0)
 
 
 def create_folder_if_not_exists(path, folder_name):

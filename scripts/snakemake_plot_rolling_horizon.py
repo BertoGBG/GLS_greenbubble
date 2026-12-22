@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 import pypsa
 from scripts.helpers import (
     create_folder_if_not_exists, load_run_config, apply_run_config_overrides,
-    tighten_negligible_capacities,
+    tighten_negligible_capacities, reallocate_shared_capacity_capex,
 )
 from scripts.plots import run_plot_and_export, run_plot_rh_comparison
 from scripts import config as c
@@ -30,6 +30,9 @@ n_pf = pypsa.Network(snakemake.input.network_pf)
 # Report free and loop_tol-cost connectors at the flow they carry (in-memory
 # only); see snakemake_plot.py.
 tighten_negligible_capacities(n_rh)
+# split the shared reactor cost over its modes by use (reporting only)
+reallocate_shared_capacity_capex(n_rh)
+reallocate_shared_capacity_capex(n_pf)
 
 results_folder = Path(snakemake.input.network).parent.parent
 pf_folder      = Path(snakemake.input.network_pf).parent.parent
