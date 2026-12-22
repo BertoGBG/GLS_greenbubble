@@ -3739,16 +3739,16 @@ def add_methanation(n, n_flags, inputs_dict, tech_costs):
             bus2=methanation_buses.at['product bus', 'biomethanation'], #eCH4
             bus4=methanation_buses.at['product bus 2', 'biomethanation'], #bioCH4
             bus3=methanation_buses.at['local EL bus', 'biomethanation'],
-            efficiency=-tech_costs.at["biomethanation", "biogas-input"],
-            efficiency2=tech_costs.at["biomethanation", "methane-output"] - tech_costs.at["biomethanation", "biogas-input"], #eCH4
-            efficiency4=tech_costs.at["biomethanation", "biogas-input"], #bioCH4
-            efficiency3=-tech_costs.at["biomethanation", "electricity-input"],
+            efficiency=-tech_costs.at["biomethanation GB", "biogas-input"],
+            efficiency2=tech_costs.at["biomethanation GB", "methane-output"] - tech_costs.at["biomethanation GB", "biogas-input"], #eCH4
+            efficiency4=tech_costs.at["biomethanation GB", "biogas-input"], #bioCH4
+            efficiency3=-tech_costs.at["biomethanation GB", "electricity-input"],
             p_nom=capacity,
-            lifetime=tech_costs.at["biomethanation", "lifetime"],
+            lifetime=tech_costs.at["biomethanation GB", "lifetime"],
             p_nom_extendable=expansion,
             p_nom_max=n_config.at["biomethanation", "max capacity"],
             capital_cost=capital_cost,
-            marginal_cost=tech_costs.at["biomethanation", "VOM"],
+            marginal_cost=tech_costs.at["biomethanation GB", "VOM"],
             ramp_limit_up=n_config.at['biomethanation', 'ramp limit up'],
             ramp_limit_down=n_config.at['biomethanation', 'ramp limit down'],
             )
@@ -3814,15 +3814,15 @@ def add_methanation(n, n_flags, inputs_dict, tech_costs):
             bus1=methanation_buses.at['CO2 in bus', 'biomethanation CO2'],
             bus2=methanation_buses.at['product bus', 'biomethanation CO2'],
             bus3=methanation_buses.at['local EL bus', 'biomethanation CO2'],
-            efficiency=-tech_costs.at["biomethanation CO2", "CO2-input"],
-            efficiency2=tech_costs.at["biomethanation CO2", "methane-output"],
-            efficiency3=-tech_costs.at["biomethanation CO2", "electricity-input"],
+            efficiency=-tech_costs.at["biomethanation CO2 GB", "CO2-input"],
+            efficiency2=tech_costs.at["biomethanation CO2 GB", "methane-output"],
+            efficiency3=-tech_costs.at["biomethanation CO2 GB", "electricity-input"],
             p_nom_extendable=expansion,
             p_nom=capacity,
-            lifetime = tech_costs.at["biomethanation CO2", "lifetime"],
+            lifetime = tech_costs.at["biomethanation CO2 GB", "lifetime"],
             p_nom_max=n_config.at["biomethanation CO2", "max capacity"],
             capital_cost=capital_cost,
-            marginal_cost=tech_costs.at["biomethanation CO2", "VOM"],
+            marginal_cost=tech_costs.at["biomethanation CO2 GB", "VOM"],
             ramp_limit_up=n_config.at['biomethanation CO2', 'ramp limit up'],
             ramp_limit_down=n_config.at['biomethanation CO2', 'ramp limit down'],
         )
@@ -3835,7 +3835,7 @@ def add_methanation(n, n_flags, inputs_dict, tech_costs):
                             'IN bus': methanation_buses.at['CO2 in bus', 'methanation'],
                             'OUT bus': methanation_buses.at['CO2 in bus', 'biomethanation CO2'],
                             'ST bus': methanation_buses.at['CO2 storage bus', 'methanation'],
-                            'compressor capacity': capacity * tech_costs.at["biomethanation CO2", "CO2-input"],
+                            'compressor capacity': capacity * tech_costs.at["biomethanation CO2 GB", "CO2-input"],
                             'storage capacity': 0,
                             'compressor expansion': expansion,
                             'storage expansion': expansion,
@@ -4150,9 +4150,9 @@ def add_methanation(n, n_flags, inputs_dict, tech_costs):
             if t in ("methanation biogas", "methanation CO2"):
                 cost = tech_costs.at["methanation biogas","fixed"] * n_config.at[t, "cost factor"]
             elif t == "biomethanation":
-                cost = tech_costs.at["biomethanation", "fixed"] * n_config.at[t, "cost factor"]
+                cost = tech_costs.at["biomethanation GB", "fixed"] * n_config.at[t, "cost factor"]
             elif t == "biomethanation CO2":
-                cost = tech_costs.at["biomethanation CO2", "fixed"] * n_config.at[t, "cost factor"]
+                cost = tech_costs.at["biomethanation CO2 GB", "fixed"] * n_config.at[t, "cost factor"]
 
             n, methanation_buses = add_fn(n, "", cost, 0, True, carrier=t, methanation_buses=methanation_buses)
 
