@@ -1461,6 +1461,7 @@ def prepare_all_inputs(targets_dict: dict, CO2_cost: float,
     # Premiums
     inputs_dict['premium_bioCH4'] = float(targets_dict.get('premium_bioCH4', 0.0))
     inputs_dict['premium_eCH4']   = float(targets_dict.get('premium_eCH4', 0.0))
+    inputs_dict['premium_eMeOH']  = float(targets_dict.get('premium_eMeOH', 0.0))
 
     return inputs_dict
 

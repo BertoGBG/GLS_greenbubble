@@ -2267,6 +2267,9 @@ _PRODUCTS = {
     "H2": ("H2 collection", "H2 delivery", "H2", "H2_input_demand"),
     "Methanol": ("Methanol collection", "Methanol delivery", "Methanol", "Methanol_input_demand"),
 }
+# Incentive on top of the market price (price mode), from targets in config.yaml.
+# All methanol routes use electrolytic H2, so all methanol counts as e-methanol.
+_PREMIUMS = {"bioCH4": "premium_bioCH4", "eCH4": "premium_eCH4", "Methanol": "premium_eMeOH"}
 
 
 def plant_product(plant: str) -> str:
@@ -2332,19 +2335,19 @@ def add_targets(n, plant, inputs_dict, tech_costs, n_options, targets_dict):
         if driver == "price":
             weights = n.snapshot_weightings["objective"]
             e_product = float((demand_ts * weights).sum())
-            # sale prices are stored negative (revenue); premiums make them more negative
+            # sale prices are stored negative (revenue); a premium makes them more negative
             if product in ("bioCH4", "eCH4"):
                 if "price_CH4" in inputs_dict:
-                    p_CH4 = clean_series(inputs_dict["price_CH4"], n)
+                    price_ts = clean_series(inputs_dict["price_CH4"], n)
                 else:
                     en_market_prices = en_market_prices_w_CO2(inputs_dict, tech_costs, n_options)
-                    p_CH4 = en_market_prices["CH4_grid_sell_price"].reindex(n.snapshots).ffill()
-                premium = float(inputs_dict.get(f"premium_{product}", 0.0))
-                price_ts = p_CH4 - premium
+                    price_ts = en_market_prices["CH4_grid_sell_price"].reindex(n.snapshots).ffill()
             elif product == "H2":
                 price_ts = clean_series(inputs_dict["price_H2"], n)
             elif product == "Methanol":
                 price_ts = clean_series(inputs_dict["price_meoh"], n)
+            if product in _PREMIUMS:
+                price_ts = price_ts - float(inputs_dict.get(_PREMIUMS[product], 0.0))
 
         return bus_list, demand_ts, price_ts, e_product
 

@@ -24,6 +24,7 @@ targets:
   price_CH4:        80            # €/MWh  (price mode only; or 'NG_based')
   premium_bioCH4:   40            # €/MWh  (incentive for biomethane ontop of CH4 price)
   premium_eCH4:     120           # €/MWh  (incentive for e-methane ontop of CH4 price)
+  premium_eMeOH:    0             # €/MWh  (incentive for e-methanol on top of price_meoh; all methanol routes use H2)
   price_meoh:       200           # €/MWh  (price mode only)
   CH4_demand_mode:  flat          # flat | profile | bins_flat | bins_profile
   CH4_bins:         1
