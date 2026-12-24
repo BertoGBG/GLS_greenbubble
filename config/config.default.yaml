@@ -34,6 +34,8 @@ site:
     methanation:  P09
     meoh:         P10
     renewables:   RE
+    symbiosis:    P01         # site-level components that belong to no plant (DH export, shared heat pump)
+  shared_sinks: [Heat amb]    # site-wide buses (no network): links from a hub to them are copied to every position
   networks:                   # internal carrier networks between agent positions
     H2:
       hub: H2 distribution    # hub bus of the single-site model, split into one bus per position
@@ -56,6 +58,23 @@ site:
       max_capacity_MW: 200    # t CO2/h
       loss_per_km: 0.0
       el_per_MWh_km: 0.0      # blower electricity per t per km (data task; needs the position electricity bus)
+    Heat:                     # one network per heat circuit; hubs keep their names as labels
+      hub: [Heat MT, Heat DH, Heat LT]
+      cost: PWH pipe          # annualised cost per MW per km
+      reference_capacity_MW: 10
+      fixed_share: 0.0
+      corridors: gabriel
+      min_degree: 1
+      max_capacity_MW: 500
+      loss_per_km: cost       # cost = heat loss / distance of the cost row (PWH pipe: 2 % over 5 km)
+      el_per_MWh_km: 0.0      # pumping electricity (data task: from pressure drop and the circuit's temperature difference)
+  electricity:                # radial cables from the grid connection and the renewable park to each plant
+    cable: HVAC underground   # annualised cost per MW per km (transmission-level DEA value; medium-voltage cost is a data task)
+    loss_per_km: 0.0
+    buses:                    # position of the shared electricity buses
+      ElDK1 buy bus: POC      # grid purchase side
+      ElDK1 sell bus: POC     # grid sale side
+      El3: RE                 # renewable electricity bus
 
 # docs: https://gls-greenbubble.readthedocs.io/en/latest/configuration.html#config-targets
 targets:

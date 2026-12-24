@@ -212,45 +212,111 @@ def _attached(n, bus: str) -> list[tuple[str, str, str]]:
     return out
 
 
-def split_hub(n, hub: str, label: str, layout: pd.DataFrame, agents: dict, comp_owner: dict,
-              bus_owner: dict, local_agent: str = "symbiosis") -> dict[str, str]:
-    """Replace ``hub`` with one bus ``"{position} {label}"`` per agent position.
+def _ensure_bus(n, bus, hub, pos, layout):
+    if bus not in n.buses.index:
+        kw = {"unit": n.buses.at[hub, "unit"]} if "unit" in n.buses and pd.notna(n.buses.at[hub, "unit"]) else {}
+        n.add("Bus", bus, carrier=n.buses.at[hub, "carrier"], x=layout.at[pos, "x"], y=layout.at[pos, "y"],
+              location=pos, **kw)
 
-    Each component on the hub moves to the bus of its owner's position. A
-    component owned by ``local_agent`` (the hub pipe of the single-site model)
-    moves to the position of the agent that owns its other bus, and loses its
-    capital cost: the site network now carries that cost. Returns
-    ``{component: position}``.
+
+def _bus_cols(df):
+    return [c for c in df.columns if c.startswith("bus")]
+
+
+def place_hubs(n, hubs: dict[str, str], layout: pd.DataFrame, agents: dict, comp_owner: dict, bus_owner: dict,
+               comp_tech: dict | None = None, hub_costs: dict | None = None,
+               local_agent: str = "symbiosis", site_level=("symbiosis", "external_grids"),
+               shared_sinks=("Heat amb",)) -> dict[str, set]:
+    """Replace each hub with one bus ``"{position} {label}"`` per position (``hubs``: ``{hub: label}``).
+
+    Rules, applied to every component connected to a hub:
+
+    1. Owned by an agent with a site position: moves to that position.
+    2. Owned at site level (``site_level``) with another bus owned by an agent: moves to
+       that agent's position. If it is the hub pipe of the single-site model
+       (its technology is the hub network's cost row), its capital cost is set
+       to zero: the site network carries it.
+    3. Owned at site level and connected only to hubs and ``shared_sinks``
+       (the ambient heat sink): copied to every position that has all the
+       hubs it connects (heat cascades, heat rejection).
+    4. Otherwise: placed at ``agents[local_agent]``.
+
+    Returns ``{label: positions}``.
     """
-    if hub not in n.buses.index:
-        return {}
-    carrier = n.buses.at[hub, "carrier"]
-    unit = n.buses.at[hub, "unit"] if "unit" in n.buses else None
-    placed, missing = {}, {}
-    for kind, name, col in _attached(n, hub):
-        agent = comp_owner.get(name)
-        if agent == local_agent:
-            other = [n.links.at[name, c] for c in n.links.columns if c.startswith("bus") and c != col
-                     and isinstance(n.links.at[name, c], str) and n.links.at[name, c] in n.buses.index] if kind == "links" else []
-            agent = next((bus_owner.get(b) for b in other if bus_owner.get(b) not in (None, local_agent)), None)
-            if kind == "links" and agent is not None:
-                n.links.at[name, "capital_cost"] = 0.0
-        pos = agents.get(agent)
-        if pos is None:
-            missing[name] = agent
-            continue
-        bus = f"{pos} {label}"
-        if bus not in n.buses.index:
-            n.add("Bus", bus, carrier=carrier, x=layout.at[pos, "x"], y=layout.at[pos, "y"], location=pos,
-                  **({"unit": unit} if unit is not None else {}))
-        getattr(n, kind).at[name, col] = bus
-        placed[name] = pos
+    comp_tech, hub_costs = comp_tech or {}, hub_costs or {}
+    hubs = {h: lab for h, lab in hubs.items() if h in n.buses.index}
+    positions = {lab: set() for lab in hubs.values()}
+    later, missing = [], {}
+
+    def agent_of_buses(kind, name):
+        if kind != "links":
+            return None
+        for col in _bus_cols(n.links):
+            b = n.links.at[name, col]
+            if isinstance(b, str) and b not in hubs and bus_owner.get(b) not in (None, *site_level):
+                return bus_owner[b]
+        return None
+
+    seen = set()
+    for hub in hubs:
+        for kind, name, _ in _attached(n, hub):
+            if (kind, name) in seen:
+                continue
+            seen.add((kind, name))
+            agent = comp_owner.get(name)
+            if agent in site_level:
+                agent = agent_of_buses(kind, name)
+                if agent is None:
+                    later.append((kind, name))
+                    continue
+                if kind == "links" and comp_tech.get(name) in set(hub_costs.values()):
+                    n.links.at[name, "capital_cost"] = 0.0
+            pos = agents.get(agent)
+            if pos is None:
+                missing[name] = agent
+                continue
+            df = getattr(n, kind)
+            for col in _bus_cols(df):
+                h = df.at[name, col]
+                if h in hubs:
+                    bus = f"{pos} {hubs[h]}"
+                    _ensure_bus(n, bus, h, pos, layout)
+                    df.at[name, col] = bus
+                    positions[hubs[h]].add(pos)
     if missing:
-        raise ValueError(f"cannot place components on hub {hub!r}: owners without a site position {missing}; "
+        raise ValueError(f"cannot place components on the hubs: owners without a site position {missing}; "
                          f"add them to site.agents")
-    if not _attached(n, hub):
-        n.remove("Bus", hub)
-    return placed
+
+    home = agents.get(local_agent)
+    for kind, name in later:
+        df = getattr(n, kind)
+        cols = [c for c in _bus_cols(df) if isinstance(df.at[name, c], str) and df.at[name, c] != ""]
+        touched = [df.at[name, c] for c in cols if df.at[name, c] in hubs]
+        others = [df.at[name, c] for c in cols if df.at[name, c] not in hubs]
+        if kind == "links" and all(b in shared_sinks for b in others):
+            at = set.intersection(*[positions[hubs[h]] for h in touched]) if touched else set()
+            row = df.loc[name]
+            for pos in sorted(at):
+                attrs = {k: v for k, v in row.items() if not (isinstance(v, float) and np.isnan(v))}
+                for c in cols:
+                    if df.at[name, c] in hubs:
+                        attrs[c] = f"{pos} {hubs[df.at[name, c]]}"
+                n.add("Link", f"{name} {pos}", **{k: v for k, v in attrs.items() if k in n.links.columns})
+            n.remove("Link", name)
+            continue
+        if home is None:
+            raise ValueError(f"{name!r} on a hub has no agent: set site.agents.{local_agent}")
+        for c in cols:
+            h = df.at[name, c]
+            if h in hubs:
+                bus = f"{home} {hubs[h]}"
+                _ensure_bus(n, bus, h, home, layout)
+                df.at[name, c] = bus
+                positions[hubs[h]].add(home)
+    for hub in hubs:
+        if not _attached(n, hub):
+            n.remove("Bus", hub)
+    return positions
 
 
 def pipe_costs(tech_costs: pd.DataFrame, spec: dict) -> tuple[float, float]:
@@ -266,26 +332,87 @@ def pipe_costs(tech_costs: pd.DataFrame, spec: dict) -> tuple[float, float]:
     return (1 - share) * c, share * c * float(spec.get("reference_capacity_MW", 0.0))
 
 
+def loss_per_km(tech_costs: pd.DataFrame, spec: dict) -> float:
+    """Loss per km: a number, or ``cost`` = the technology's ``heat loss`` over its ``distance``."""
+    v = spec.get("loss_per_km", 0.0)
+    if v == "cost":
+        row = tech_costs.loc[spec["cost"]]
+        return float(row["heat loss"]) / float(row["distance"])
+    return float(v)
+
+
+def connect_electricity(n, tech_costs: pd.DataFrame, site: dict, layout: pd.DataFrame, agents: dict,
+                        bus_owner: dict) -> int:
+    """Radial cables: links from the grid side and the renewables bus to the agents' electricity buses.
+
+    ``site.electricity.buses`` gives the position of the shared buses (grid
+    side at the point of connection, renewables bus at the park). Every link
+    from one of them to a bus owned by an agent, or to another shared bus, gets
+    a length (route), a cable cost per MW per km (``site.electricity.cable``)
+    and an efficiency ``(1 - loss_per_km) ** length``. Returns the number of cables.
+    """
+    spec = site.get("electricity") or {}
+    if not spec:
+        return 0
+    where = {b: str(p) for b, p in (spec.get("buses") or {}).items()}
+    unknown = {b: p for b, p in where.items() if p not in layout.index}
+    if unknown:
+        raise ValueError(f"site.electricity.buses at positions not in the layout: {unknown}")
+    cost = float(tech_costs.at[spec["cable"], "fixed"])
+    loss = float(spec.get("loss_per_km", 0.0))
+    detour = float(site.get("detour_factor", 1.0))
+    count = 0
+    for name, l in n.links.iterrows():
+        if l.bus0 not in where:
+            continue
+        end = where.get(l.bus1) or agents.get(bus_owner.get(l.bus1))
+        if end is None or end == where[l.bus0]:
+            continue
+        length = distance_km(layout, where[l.bus0], end, detour)
+        n.links.at[name, "length"] = length
+        n.links.at[name, "capital_cost"] = float(l.capital_cost) + cost * length
+        n.links.at[name, "efficiency"] = float(l.efficiency) * (1 - loss) ** length
+        if l.bus1 not in where:                          # agent electricity bus: record its position
+            n.buses.at[l.bus1, "location"] = end
+            n.buses.at[l.bus1, "x"], n.buses.at[l.bus1, "y"] = layout.at[end, "x"], layout.at[end, "y"]
+        count += 1
+    for b, p in where.items():
+        if b in n.buses.index:
+            n.buses.at[b, "x"], n.buses.at[b, "y"] = layout.at[p, "x"], layout.at[p, "y"]
+            n.buses.at[b, "location"] = p
+    return count
+
+
 def build_site_networks(n, tech_costs: pd.DataFrame, site: dict, layout: pd.DataFrame) -> dict:
-    """Split the hubs listed in ``site.networks`` and connect the positions with pipes. Returns a summary."""
+    """Place the plants on the layout: split the hubs, connect positions with pipes, add the cables."""
     from scripts.site_layout import agent_positions
     agents = agent_positions(site, layout)
     comp_owner, bus_owner = owners(getattr(n, "network_comp_allocation", {}))
+    specs = site.get("networks") or {}
+    hubs = {}
+    for label, spec in specs.items():
+        for hub in ([spec["hub"]] if isinstance(spec["hub"], str) else spec["hub"]):
+            hubs[hub] = label if isinstance(spec["hub"], str) else hub
+    positions = place_hubs(n, hubs, layout, agents, comp_owner, bus_owner, getattr(n, "comp_tech_map", {}),
+                           {lab: s["cost"] for lab, s in specs.items()},
+                           shared_sinks=tuple(site.get("shared_sinks", ["Heat amb"])))
     summary = {}
-    for label, spec in (site.get("networks") or {}).items():
-        placed = split_hub(n, spec["hub"], label, layout, agents, comp_owner, bus_owner)
-        nodes = sorted(set(placed.values()))
-        if len(nodes) < 2:
-            summary[label] = {"positions": nodes, "pipes": 0}
-            continue
-        corr = candidate_corridors(layout, nodes, spec.get("corridors", "complete"), int(spec.get("min_degree", 1)),
-                                   float(site.get("detour_factor", 1.0)))
-        per_mw_km, fixed_km = pipe_costs(tech_costs, spec)
-        fwd = add_pipes(n, corr, label, cost_per_MW_km=per_mw_km, lifetime=float(tech_costs.at[spec["cost"], "lifetime"]),
-                        fixed_cost_per_km=fixed_km, loss_per_km=float(spec.get("loss_per_km", 0.0)),
-                        el_per_MWh_km=float(spec.get("el_per_MWh_km", 0.0)))
-        n.links.loc[fwd.append(fwd + REVERSED), "p_nom_max"] = float(spec.get("max_capacity_MW", 1e4))
-        summary[label] = {"positions": nodes, "pipes": len(fwd)}
+    for label, spec in specs.items():
+        labels = [label] if isinstance(spec["hub"], str) else list(spec["hub"])
+        for lab in labels:
+            nodes = sorted(positions.get(lab, set()))
+            if len(nodes) < 2:
+                summary[lab] = {"positions": nodes, "pipes": 0}
+                continue
+            corr = candidate_corridors(layout, nodes, spec.get("corridors", "gabriel"), int(spec.get("min_degree", 1)),
+                                       float(site.get("detour_factor", 1.0)))
+            per_mw_km, fixed_km = pipe_costs(tech_costs, spec)
+            fwd = add_pipes(n, corr, lab, cost_per_MW_km=per_mw_km, lifetime=float(tech_costs.at[spec["cost"], "lifetime"]),
+                            fixed_cost_per_km=fixed_km, loss_per_km=loss_per_km(tech_costs, spec),
+                            el_per_MWh_km=float(spec.get("el_per_MWh_km", 0.0)))
+            n.links.loc[fwd.append(fwd + REVERSED), "p_nom_max"] = float(spec.get("max_capacity_MW", 1e4))
+            summary[lab] = {"positions": nodes, "pipes": len(fwd)}
+    summary["electricity cables"] = connect_electricity(n, tech_costs, site, layout, agents, bus_owner)
     return summary
 
 
