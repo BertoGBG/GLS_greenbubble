@@ -387,10 +387,9 @@ def pin_buses(n, layout: pd.DataFrame, agents: dict, bus_owner: dict, grid_posit
               local_agent: str = "symbiosis") -> int:
     """Give every bus without a position the ``location``, ``x`` and ``y`` of a position.
 
-    Agent buses go to the agent's position; external grid buses (electricity,
-    natural gas) to ``grid_position``; all other buses (site-level, shared
-    sinks such as ambient heat, the district heating grid) to
-    ``agents[local_agent]``. PyPSA tools then work on the site: ``n.plot`` draws
+    Agent buses go to the agent's position; every bus of the external grids
+    (electricity, natural gas, district heating grid, ambient heat sink) to
+    ``grid_position``; other site-level buses to ``agents[local_agent]``. PyPSA tools then work on the site: ``n.plot`` draws
     each bus at its plant, and statistics can be grouped by ``location``.
     Returns the number of buses pinned.
     """
@@ -402,7 +401,7 @@ def pin_buses(n, layout: pd.DataFrame, agents: dict, bus_owner: dict, grid_posit
         if isinstance(loc, str) and loc in layout.index:
             continue
         owner = bus_owner.get(bus)
-        if owner == "external_grids" and grid_position and bus != "Heat amb":
+        if owner == "external_grids" and grid_position:
             pos = grid_position
         else:
             pos = agents.get(owner) or agents.get(local_agent)

@@ -147,10 +147,10 @@ Pinned buses
 ------------
 
 After the networks are built, every bus gets the ``location``, ``x`` and
-``y`` of a position: agent buses that of their agent, external grid buses
-(electricity, natural gas) that of the grid connection, and other site-level
-buses (ambient heat, district heating grid) that of
-``site.agents.symbiosis``. PyPSA tools then work on the site directly:
+``y`` of a position: agent buses that of their agent, all buses of the
+external grids (electricity, natural gas, district heating grid, ambient
+heat sink) that of the grid connection ``POC``, and other site-level buses
+that of ``site.agents.symbiosis``. PyPSA tools then work on the site directly:
 
 - ``n.plot(geomap=False)`` draws one node per position, because all buses of
   a position share its coordinates; links inside a plant have zero length.
