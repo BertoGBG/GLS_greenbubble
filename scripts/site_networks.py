@@ -110,13 +110,31 @@ def add_pipes(n, corridors: pd.DataFrame, carrier: str, cost_per_MW_km: float, l
     return fwd
 
 
+def link_table(n) -> pd.DataFrame:
+    """Static links with one row per name (the first scenario of a stochastic network)."""
+    links = n.links
+    if isinstance(links.index, pd.MultiIndex):
+        links = links.xs(links.index.get_level_values(0)[0], level=0)
+    return links
+
+
+def set_link_attr(n, names, col: str, value) -> None:
+    """Set a static link attribute for ``names`` (in every scenario of a stochastic network)."""
+    names = pd.Index(names)
+    if isinstance(n.links.index, pd.MultiIndex):
+        n.links.loc[n.links.index.get_level_values(-1).isin(names), col] = value
+    else:
+        n.links.loc[names, col] = value
+
+
 def pipe_links(n, extendable_only: bool = True) -> tuple[pd.Index, pd.Index]:
     """Forward and reversed pipe links (those with a ``-reversed`` twin)."""
-    rev = n.links.index[n.links.index.str.endswith(REVERSED)]
+    links = link_table(n)
+    rev = links.index[links.index.str.endswith(REVERSED)]
     if extendable_only:
-        rev = rev[n.links.loc[rev, "p_nom_extendable"].astype(bool)]
+        rev = rev[links.loc[rev, "p_nom_extendable"].astype(bool)]
     fwd = rev.str.replace(REVERSED, "", regex=False)
-    keep = fwd.isin(n.links.index)
+    keep = fwd.isin(links.index)
     return fwd[keep], rev[keep]
 
 
@@ -135,10 +153,11 @@ def add_corridor_build_binaries(n, big_m: float) -> None:
 
     ``p_nom <= big_m * build`` and ``fixed_cost * build`` added to the objective.
     """
-    if "fixed_cost" not in n.links:
+    links = link_table(n)
+    if "fixed_cost" not in links:
         return
     fwd, _ = pipe_links(n)
-    fwd = fwd[n.links.loc[fwd, "fixed_cost"].fillna(0).values > 0]
+    fwd = fwd[links.loc[fwd, "fixed_cost"].fillna(0).values > 0]
     if fwd.empty:
         return
     import xarray as xr
@@ -147,14 +166,14 @@ def add_corridor_build_binaries(n, big_m: float) -> None:
     build = m.add_variables(binary=True, coords=[coord], name="pipe_build")
     p = m["Link-p_nom"].loc[fwd].rename({"name": "pipe"}).assign_coords(pipe=coord)
     m.add_constraints(p - big_m * build <= 0, name="pipe__build_if_used")
-    cost = xr.DataArray(n.links.loc[fwd, "fixed_cost"].values, coords=[coord])
+    cost = xr.DataArray(links.loc[fwd, "fixed_cost"].values, coords=[coord])
     m.objective = m.objective + (cost * build).sum()
 
 
 def built_pipes(n, tol: float = 1e-3) -> pd.Index:
     """Forward pipe links with an optimised capacity above ``tol``."""
     fwd, _ = pipe_links(n, extendable_only=False)
-    return fwd[n.links.loc[fwd, "p_nom_opt"].values > tol]
+    return fwd[link_table(n).loc[fwd, "p_nom_opt"].values > tol]
 
 
 def keep_only(n, chosen) -> pd.Index:
@@ -164,3 +183,121 @@ def keep_only(n, chosen) -> pd.Index:
     if len(drop):
         n.remove("Link", drop.append(drop + REVERSED))
     return drop
+
+
+# ── Placing a built single-site network on the site layout ──────────────────
+
+COMPONENTS = ("links", "generators", "loads", "stores", "storage_units")
+
+
+def owners(network_comp_allocation: dict) -> tuple[dict, dict]:
+    """``({component name: agent}, {bus name: agent})`` from ``network.network_comp_allocation``."""
+    comp, bus = {}, {}
+    for agent, d in (network_comp_allocation or {}).items():
+        for kind in COMPONENTS:
+            for name in d.get(kind, []) or []:
+                comp.setdefault(name, agent)
+        for name in d.get("buses", []) or []:
+            bus.setdefault(name, agent)
+    return comp, bus
+
+
+def _attached(n, bus: str) -> list[tuple[str, str, str]]:
+    """``(component table, name, bus column)`` of everything connected to ``bus``."""
+    out = []
+    for kind in COMPONENTS:
+        df = getattr(n, kind)
+        for col in [c for c in df.columns if c.startswith("bus")]:
+            out += [(kind, name, col) for name in df.index[df[col].astype(str) == bus]]
+    return out
+
+
+def split_hub(n, hub: str, label: str, layout: pd.DataFrame, agents: dict, comp_owner: dict,
+              bus_owner: dict, local_agent: str = "symbiosis") -> dict[str, str]:
+    """Replace ``hub`` with one bus ``"{position} {label}"`` per agent position.
+
+    Each component on the hub moves to the bus of its owner's position. A
+    component owned by ``local_agent`` (the hub pipe of the single-site model)
+    moves to the position of the agent that owns its other bus, and loses its
+    capital cost: the site network now carries that cost. Returns
+    ``{component: position}``.
+    """
+    if hub not in n.buses.index:
+        return {}
+    carrier = n.buses.at[hub, "carrier"]
+    unit = n.buses.at[hub, "unit"] if "unit" in n.buses else None
+    placed, missing = {}, {}
+    for kind, name, col in _attached(n, hub):
+        agent = comp_owner.get(name)
+        if agent == local_agent:
+            other = [n.links.at[name, c] for c in n.links.columns if c.startswith("bus") and c != col
+                     and isinstance(n.links.at[name, c], str) and n.links.at[name, c] in n.buses.index] if kind == "links" else []
+            agent = next((bus_owner.get(b) for b in other if bus_owner.get(b) not in (None, local_agent)), None)
+            if kind == "links" and agent is not None:
+                n.links.at[name, "capital_cost"] = 0.0
+        pos = agents.get(agent)
+        if pos is None:
+            missing[name] = agent
+            continue
+        bus = f"{pos} {label}"
+        if bus not in n.buses.index:
+            n.add("Bus", bus, carrier=carrier, x=layout.at[pos, "x"], y=layout.at[pos, "y"], location=pos,
+                  **({"unit": unit} if unit is not None else {}))
+        getattr(n, kind).at[name, col] = bus
+        placed[name] = pos
+    if missing:
+        raise ValueError(f"cannot place components on hub {hub!r}: owners without a site position {missing}; "
+                         f"add them to site.agents")
+    if not _attached(n, hub):
+        n.remove("Bus", hub)
+    return placed
+
+
+def pipe_costs(tech_costs: pd.DataFrame, spec: dict) -> tuple[float, float]:
+    """``(cost per MW per km, fixed cost per km)``, annualised, from the technology row and the split.
+
+    The linear cost ``c`` (EUR/MW/km/year) is kept exact at ``reference_capacity_MW``:
+    fixed per km = ``fixed_share * c * reference``, per MW per km = ``(1 - fixed_share) * c``.
+    """
+    c = float(tech_costs.at[spec["cost"], "fixed"])
+    share = float(spec.get("fixed_share", 0.0))
+    if not 0 <= share < 1:
+        raise ValueError("site network fixed_share must be in [0, 1)")
+    return (1 - share) * c, share * c * float(spec.get("reference_capacity_MW", 0.0))
+
+
+def build_site_networks(n, tech_costs: pd.DataFrame, site: dict, layout: pd.DataFrame) -> dict:
+    """Split the hubs listed in ``site.networks`` and connect the positions with pipes. Returns a summary."""
+    from scripts.site_layout import agent_positions
+    agents = agent_positions(site, layout)
+    comp_owner, bus_owner = owners(getattr(n, "network_comp_allocation", {}))
+    summary = {}
+    for label, spec in (site.get("networks") or {}).items():
+        placed = split_hub(n, spec["hub"], label, layout, agents, comp_owner, bus_owner)
+        nodes = sorted(set(placed.values()))
+        if len(nodes) < 2:
+            summary[label] = {"positions": nodes, "pipes": 0}
+            continue
+        corr = candidate_corridors(layout, nodes, spec.get("corridors", "complete"), int(spec.get("min_degree", 1)),
+                                   float(site.get("detour_factor", 1.0)))
+        per_mw_km, fixed_km = pipe_costs(tech_costs, spec)
+        fwd = add_pipes(n, corr, label, cost_per_MW_km=per_mw_km, lifetime=float(tech_costs.at[spec["cost"], "lifetime"]),
+                        fixed_cost_per_km=fixed_km, loss_per_km=float(spec.get("loss_per_km", 0.0)),
+                        el_per_MWh_km=float(spec.get("el_per_MWh_km", 0.0)))
+        n.links.loc[fwd.append(fwd + REVERSED), "p_nom_max"] = float(spec.get("max_capacity_MW", 1e4))
+        summary[label] = {"positions": nodes, "pipes": len(fwd)}
+    return summary
+
+
+def has_fixed_cost_pipes(n) -> bool:
+    links = link_table(n)
+    return "fixed_cost" in links and bool((links["fixed_cost"].fillna(0) > 0).any())
+
+
+def pipe_big_m(n) -> float:
+    fwd, _ = pipe_links(n)
+    return float(link_table(n).loc[fwd, "p_nom_max"].replace(np.inf, np.nan).max()) if len(fwd) else 0.0
+
+
+def pipe_fixed_cost(n, names) -> float:
+    return float(link_table(n).loc[pd.Index(names), "fixed_cost"].sum()) if len(names) else 0.0

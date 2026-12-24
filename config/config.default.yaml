@@ -34,6 +34,17 @@ site:
     methanation:  P09
     meoh:         P10
     renewables:   RE
+  networks:                   # internal carrier networks between agent positions
+    H2:
+      hub: H2 distribution    # hub bus of the single-site model, split into one bus per position
+      cost: H2 pipe           # technology row; its annualised cost per MW per km is split as below
+      reference_capacity_MW: 20   # pipe size at which the split reproduces the linear cost
+      fixed_share: 0.5        # share of the cost at the reference size that is fixed per km (trench, installation)
+      corridors: complete     # complete | delaunay | gabriel (with min_degree)
+      min_degree: 1
+      max_capacity_MW: 500    # upper bound per pipe (also the big-M of the build decision)
+      loss_per_km: 0.0        # fraction of the flow lost per km
+      el_per_MWh_km: 0.0      # compression electricity at the sending position, MWh_el per MWh per km
 
 # docs: https://gls-greenbubble.readthedocs.io/en/latest/configuration.html#config-targets
 targets:

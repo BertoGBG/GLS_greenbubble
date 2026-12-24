@@ -4935,6 +4935,21 @@ def build_network(tech_costs, inputs_dict, n_flags, n_options, p,
     network.comp_tech_map = _build_comp_tech_map(network, set(tech_costs.index))
 
     # ---------------------------------------------------------
+    # 5c. Place the plants on the site layout: split the hubs listed in
+    #     site.networks into one bus per agent position and connect the
+    #     positions with pipes (scripts/site_networks.py)
+    # ---------------------------------------------------------
+    import scripts.config as _c
+    if (_c.site or {}).get("networks"):
+        from scripts.site_layout import build_layout
+        from scripts.site_networks import build_site_networks
+        _layout = build_layout(_c.site, _c.latitude, _c.longitude)
+        _before = set(network.links.index)
+        _summary = build_site_networks(network, tech_costs, _c.site, _layout)
+        network.network_comp_allocation["site_networks"] = {"links": sorted(set(network.links.index) - _before)}
+        print(f"[site] networks: {_summary}")
+
+    # ---------------------------------------------------------
     # 6. Return full network
     # ---------------------------------------------------------
     # fix for some efficiencies not assigned becoming NaN instead than 1 # TODO remove when issue with stochastic optimization is solved

@@ -1699,10 +1699,34 @@ def build_model_solve_network(
     compress_duals=True,
     return_model=True,
     n_name=None,
+    _site_step=None,
 ):
     """
     Build the linopy model and add all custom constraints.
+
+    With site network pipes that have a fixed cost per km, the network design
+    runs in two steps (scripts/site_networks.py): step 1 is a MILP with a binary
+    build decision per pipe; step 2 keeps the pipes built in step 1 and solves
+    the LP with the cost per MW per km only.
     """
+    from scripts.site_networks import (add_bidirectional_sync, add_corridor_build_binaries, built_pipes,
+                                       has_fixed_cost_pipes, keep_only, pipe_big_m, pipe_fixed_cost,
+                                       pipe_links, set_link_attr)
+    if _site_step is None and has_fixed_cost_pipes(n):
+        print("[site] step 1: MILP chooses the pipe corridors")
+        build_model_solve_network(n, results_folder, solver=solver, profile=profile, io_api=io_api,
+                                  n_config=n_config, time_limit=time_limit, threads=threads, overrides=overrides,
+                                  mip_gap=mip_gap, mip_time_limit=mip_time_limit, collect_all_duals=False,
+                                  return_model=False, n_name=n_name, _site_step=1)
+        chosen = built_pipes(n)
+        fixed = pipe_fixed_cost(n, chosen)
+        dropped = keep_only(n, chosen)
+        fwd, rev = pipe_links(n, extendable_only=False)
+        set_link_attr(n, fwd.append(rev), "fixed_cost", 0.0)
+        n.meta = getattr(n, "meta", {}) or {}
+        n.meta.update({"site_pipes_built": list(chosen), "site_pipe_fixed_cost": fixed})
+        print(f"[site] step 1: {len(chosen)} pipes built, {len(dropped)} removed; fixed pipe cost "
+              f"{fixed:,.0f} EUR/year (constant in step 2); step 2: LP")
 
     def _normalize_component_index_names(n):
         for attr in ["carriers", "buses", "links", "generators", "loads", "stores"]:
@@ -1790,6 +1814,10 @@ def build_model_solve_network(
 
     add_custom_constraints_stores(n, m, n_config=n_config)
 
+    add_bidirectional_sync(n)
+    if _site_step == 1:
+        add_corridor_build_binaries(n, big_m=pipe_big_m(n))
+
     assert_unique_component_names(n)
 
     """
@@ -1835,6 +1863,12 @@ def build_model_solve_network(
         assign_all_duals=False,
         **opts,
     )
+
+    # fixed cost of the pipes chosen in step 1: a constant in step 2 (linopy takes no
+    # constants in the objective), added after the solve; duals are unchanged
+    _site_fixed = float((getattr(n, "meta", {}) or {}).get("site_pipe_fixed_cost") or 0.0)
+    if _site_step is None and _site_fixed and status == "ok":
+        n._objective = float(n.objective) + _site_fixed   # objective is read-only; _objective is what PyPSA stores and exports
 
     if condition == "time_limit":
         warnings.warn(
