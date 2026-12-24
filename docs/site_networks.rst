@@ -143,14 +143,34 @@ and an efficiency :math:`(1 - \lambda)^{L}`. The export link from ``RE`` to
 
 ---
 
-Plot
-----
+Pinned buses
+------------
 
-The plot step writes ``*_site_networks.png`` in the run's ``plots`` folder.
-It has one panel per pipe network with built pipes, and one for the
-electricity cables. Buses are drawn at their coordinates with the PyPSA
-network plot, without a map. Positions carry their agents, and pipes carry
-their capacity (MW; t/h for CO2).
+After the networks are built, every bus gets the ``location``, ``x`` and
+``y`` of a position: agent buses that of their agent, external grid buses
+(electricity, natural gas) that of the grid connection, and other site-level
+buses (ambient heat, district heating grid) that of
+``site.agents.symbiosis``. PyPSA tools then work on the site directly:
+
+- ``n.plot(geomap=False)`` draws one node per position, because all buses of
+  a position share its coordinates; links inside a plant have zero length.
+- ``n.statistics.optimal_capacity(groupby=["location", "carrier"])`` gives
+  the capacities by position.
+
+Plots
+-----
+
+The plot step writes two maps in the run's ``plots`` folder:
+
+- ``*_site_map.png``: one map in the style of the PyPSA-Eur network maps.
+  Each position has a pie of the capacity built there by technology (area
+  proportional to MW). Each built corridor shows one line per carrier, side
+  by side, with width scaled per carrier. Electricity cables from the grid
+  connection and the renewable park are dashed lines. Drawn in km with a
+  scale bar.
+- ``*_site_networks.png``: one panel per pipe network with built pipes, and
+  one for the electricity cables, with the capacity on each line (MW; t/h
+  for CO2).
 
 ---
 

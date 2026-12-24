@@ -383,6 +383,37 @@ def connect_electricity(n, tech_costs: pd.DataFrame, site: dict, layout: pd.Data
     return count
 
 
+def pin_buses(n, layout: pd.DataFrame, agents: dict, bus_owner: dict, grid_position: str | None = None,
+              local_agent: str = "symbiosis") -> int:
+    """Give every bus without a position the ``location``, ``x`` and ``y`` of a position.
+
+    Agent buses go to the agent's position; external grid buses (electricity,
+    natural gas) to ``grid_position``; all other buses (site-level, shared
+    sinks such as ambient heat, the district heating grid) to
+    ``agents[local_agent]``. PyPSA tools then work on the site: ``n.plot`` draws
+    each bus at its plant, and statistics can be grouped by ``location``.
+    Returns the number of buses pinned.
+    """
+    if "location" not in n.buses:
+        n.buses["location"] = ""
+    count = 0
+    for bus in n.buses.index:
+        loc = n.buses.at[bus, "location"]
+        if isinstance(loc, str) and loc in layout.index:
+            continue
+        owner = bus_owner.get(bus)
+        if owner == "external_grids" and grid_position and bus != "Heat amb":
+            pos = grid_position
+        else:
+            pos = agents.get(owner) or agents.get(local_agent)
+        if pos is None:
+            continue
+        n.buses.at[bus, "location"] = pos
+        n.buses.at[bus, "x"], n.buses.at[bus, "y"] = layout.at[pos, "x"], layout.at[pos, "y"]
+        count += 1
+    return count
+
+
 def build_site_networks(n, tech_costs: pd.DataFrame, site: dict, layout: pd.DataFrame) -> dict:
     """Place the plants on the layout: split the hubs, connect positions with pipes, add the cables."""
     from scripts.site_layout import agent_positions
@@ -413,6 +444,8 @@ def build_site_networks(n, tech_costs: pd.DataFrame, site: dict, layout: pd.Data
             n.links.loc[fwd.append(fwd + REVERSED), "p_nom_max"] = float(spec.get("max_capacity_MW", 1e4))
             summary[lab] = {"positions": nodes, "pipes": len(fwd)}
     summary["electricity cables"] = connect_electricity(n, tech_costs, site, layout, agents, bus_owner)
+    grid_pos = (site.get("electricity") or {}).get("buses", {}).get("ElDK1 buy bus")
+    summary["buses pinned"] = pin_buses(n, layout, agents, bus_owner, grid_position=grid_pos)
     return summary
 
 
