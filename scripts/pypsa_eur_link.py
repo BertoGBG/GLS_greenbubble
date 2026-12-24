@@ -380,6 +380,7 @@ def write_scenarios(project_dir: Path, years: list[int], cfg: dict, discount_rat
         "horizon_length": length,
         "discount_rate": float(discount_rate),
         "method": method,
+        "weights_spec": "discount" if spec == "discount" else "manual",   # discount: recomputed from the run's discount_rate
         "weights": {h: round(w, 6) for h, w in weights.items()},
         "extracted_years": years,
     }
@@ -403,15 +404,23 @@ def link_scalars(folder) -> dict:
     return json.loads((Path(folder) / LINK_FILE).read_text())
 
 
-def scenario_weights(project: str, data_dir: Path = DATA_DIR) -> dict[str, float]:
-    """``{planning year: weight}`` from ``data/{project}/scenarios.yaml``, keys as strings.
+def scenario_weights(project: str, discount_rate: float | None = None,
+                     data_dir: Path = DATA_DIR) -> dict[str, float]:
+    """``{planning year: weight}`` of ``data/{project}/scenarios.yaml``, keys as strings.
 
-    Used for ``stochastic.scenarios: pypsa_eur_link``.
+    Used for ``stochastic.scenarios: pypsa_eur_link``. Discount weights are
+    recomputed from ``discount_rate`` (the run's ``discount_rate``, the rate of
+    the capital-cost annuities), so they follow it; weights set by hand are
+    returned as stored.
     """
     path = Path(data_dir) / project / "scenarios.yaml"
     if not path.exists():
         raise FileNotFoundError(f"{path} not found: run 'snakemake extract_pypsa_eur' first")
-    weights = (yaml.safe_load(path.read_text()) or {}).get("weights") or {}
+    content = yaml.safe_load(path.read_text()) or {}
+    weights = content.get("weights") or {}
+    spec = content.get("weights_spec") or ("discount" if str(content.get("method", "")).startswith("discount") else "manual")
+    if spec == "discount" and discount_rate is not None:
+        weights = horizon_weights([int(y) for y in weights], int(content.get("horizon_length", 5)), discount_rate)
     return {str(int(y)): float(w) for y, w in weights.items()}
 
 

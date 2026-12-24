@@ -325,7 +325,7 @@ stochastic.setdefault("VSS", False)
 if stochastic.get("scenarios") == "pypsa_eur_link":
     # planning horizons of the soft-linked PyPSA-Eur project, with their weights
     from scripts.pypsa_eur_link import scenario_weights as _scenario_weights
-    stochastic["scenarios"] = _scenario_weights(str((_cfg.get("run") or {}).get("prefix") or ""))
+    stochastic["scenarios"] = _scenario_weights(str((_cfg.get("run") or {}).get("prefix") or ""), discount_rate)
     # CO2 prices come from each horizon's extracted data (pypsa_eur_link.overrides.CO2_cost)
     stochastic["CO2_cost_s"] = {y: 0.0 for y in stochastic["scenarios"]}
     stochastic["CO2_cost_ref_year_s"] = {y: 0.0 for y in stochastic["scenarios"]}

@@ -97,7 +97,7 @@ if _stoch_cfg["stochastic"]:
         import sys as _sys0
         _sys0.path.insert(0, ".")
         from scripts.pypsa_eur_link import scenario_weights
-        _scen = scenario_weights(str((config.get("run") or {}).get("prefix") or ""))
+        _scen = scenario_weights(str((config.get("run") or {}).get("prefix") or ""), config.get("discount_rate"))
     PREPROCESS_YEARS = sorted(set(
         [str(YEAR)] + [str(y) for y in _scen.keys()]
     ))

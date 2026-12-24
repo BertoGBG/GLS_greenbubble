@@ -231,3 +231,14 @@ def test_softlink_currency_must_match(monkeypatch, scalars, match):
     with pytest.raises(ValueError, match=match):
         pp.check_softlink_currency(scalars, "data/x/Inputs_2030")
     pp.check_softlink_currency({"eur_year": 2025}, "data/x/Inputs_2030")   # same year passes
+
+
+def test_discount_weights_follow_run_discount_rate(tmp_path):
+    from scripts.pypsa_eur_link import horizon_weights, scenario_weights, write_scenarios
+    write_scenarios(tmp_path / "proj", [2030, 2035, 2040], {"horizons": [2030, 2035, 2040]}, 0.07)
+    w7 = scenario_weights("proj", None, tmp_path)               # as stored
+    w2 = scenario_weights("proj", 0.02, tmp_path)               # recomputed
+    assert w7["2030"] == pytest.approx(horizon_weights([2030, 2035, 2040], 5, 0.07)[2030], abs=1e-6)
+    assert w2 == pytest.approx({str(k): v for k, v in horizon_weights([2030, 2035, 2040], 5, 0.02).items()})
+    write_scenarios(tmp_path / "man", [2030, 2035], {"horizons": [2030, 2035], "weights": {2030: 0.6, 2035: 0.4}}, 0.07)
+    assert scenario_weights("man", 0.02, tmp_path) == {"2030": 0.6, "2035": 0.4}   # manual weights kept

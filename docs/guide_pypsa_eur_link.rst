@@ -102,6 +102,20 @@ the annualised capital costs at the same rate. The weights are time weights,
 not probabilities: all horizons happen. Weights can also be set by hand,
 ``weights: {2030: 0.3, ...}``.
 
+The rate is the run's ``discount_rate``, the plant's own rate for its
+capital-cost annuities; the weights are recomputed from it at run time. It
+discounts the plant's future cash flows, not the energy prices: those are
+already in real EUR of one currency year, so inflation plays no role. The
+rate of the investor fits a private assessment; a social rate, such as the
+2 % ``social_discountrate`` of PyPSA-Eur, gives flatter weights (0.24 to 0.16
+for the horizons above).
+
+With capacity fixed from the first horizon, the weighted objective equals the
+discounted multi-year problem with perfect foresight. Horizons are not
+concatenated: each stands for five years, so joining the end of one to the
+start of the next is not physical, and each is solved as a cyclic year, a
+steady state for long-duration storage.
+
 Several PyPSA-Eur pathways (different technology or policy settings) would
 each get a probability, and each scenario the product of pathway probability
 and horizon weight. Only one pathway is supported for now.

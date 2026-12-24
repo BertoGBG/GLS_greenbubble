@@ -122,7 +122,7 @@ pypsa_eur_link:
   co2_constraint: CO2Limit-upper   # global constraint whose shadow price is the system CO2 price
   horizons: [2030, 2035, 2040, 2045, 2050]   # planning years used as scenarios; the first is the build year
   horizon_length: 5           # years each horizon stands for
-  weights: discount           # discount = weights from discount_rate (see the theory note); or {year: weight}
+  weights: discount           # discount = weights from the run's discount_rate (recomputed at run time; see the theory note); or {year: weight}
   # --- using the extracted data in a run ---
   enabled: false              # true = run on the extracted data; run.prefix must be the project
   overrides:                  # main-config entries replaced when enabled:
