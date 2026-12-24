@@ -72,6 +72,7 @@ Where to start
    design
    model_approach
    model_anatomy
+   site_networks
    carbon_balance
    technologies
    economics

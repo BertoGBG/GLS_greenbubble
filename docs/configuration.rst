@@ -52,6 +52,55 @@ Short label appended to the output folder name. Keep it concise.
    CO2_cost: 100         # €/t — CO₂ price assumed for the scenario
    CO2_cost_ref_year: 0  # €/t — CO₂ price already embedded in the historical electricity price
 
+.. _config-site:
+
+Site layout and networks
+^^^^^^^^^^^^^^^^^^^^^^^^
+
+Positions of the agents on the site and the internal networks between them
+(:ref:`site-networks`).
+
+.. code-block:: yaml
+
+   site:
+     layout: grid              # grid | file
+     n_side: 4                 # grid of n_side x n_side positions P00, P01, ...
+     spacing_km: 0.6
+     positions_file: ""        # layout: file -> CSV with name, dx_km, dy_km
+     edge_positions:           # [dx_km, dy_km]
+       POC: [-1.2, 0.0]        # grid connection
+       RE:  [ 1.2, 0.0]        # renewable park
+     detour_factor: 1.5        # route length / straight-line distance
+     agents:                   # agent -> position
+       biogas: P00
+       electrolysis: P05
+       symbiosis: P01          # site-level items: DH export, shared heat pump
+       renewables: RE
+     shared_sinks: [Heat amb]  # site-wide buses without a network
+     networks:
+       H2:
+         hub: H2 distribution  # single-site hub, split per position
+         cost: H2 pipe         # cost row, annualised cost per MW per km
+         fixed_share: 0.0      # > 0: fixed cost per km, two-step MILP design
+         reference_capacity_MW: 20
+         corridors: gabriel    # gabriel | delaunay | complete
+         min_degree: 1
+         max_capacity_MW: 500
+         loss_per_km: 0.0      # number, or "cost" (heat loss / distance of the cost row)
+         el_per_MWh_km: 0.0    # pumping or compression at the sending position
+       Heat:
+         hub: [Heat MT, Heat DH, Heat LT]   # one network per circuit
+         cost: PWH pipe
+         loss_per_km: cost
+     electricity:
+       cable: HVAC underground # cost row, annualised cost per MW per km
+       loss_per_km: 0.0
+       buses: {ElDK1 buy bus: POC, ElDK1 sell bus: POC, El3: RE}
+
+Every agent connected to a split hub needs a position in ``agents``;
+otherwise the build stops and names the missing agents. The CO2 network has
+the same keys as H2, with capacities in t/h.
+
 .. _config-co2-pricing:
 
 CO₂ pricing is applied differently per energy carrier, reflecting who is
