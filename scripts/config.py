@@ -315,6 +315,7 @@ amortization_period      = None if (_ap_raw is None or str(_ap_raw).lower() in {
 USD_to_EUR               = _cfg["USD_to_EUR"]
 EUR_to_DKK                 = _cfg["EUR_to_DKK"]
 discount_rate            = _cfg["discount_rate"]
+site                     = dict(_cfg.get("site") or {})
 
 stochastic               = dict(_cfg["stochastic"])
 stochastic.setdefault("VSS", False)

@@ -14,6 +14,27 @@ longitude:        9.033
 bidding_zone:     auto   # ENTSO-E zone code (e.g. DK_1). auto = derived from latitude/longitude and En_price_year
 outputs_folder: outputs/single_analysis
 
+# Site layout: plants (agents) sit at given positions around (latitude, longitude)
+# and are connected by internal carrier networks. Positions are inputs; network
+# capacities and corridors are optimised.
+site:
+  layout: grid                # grid | file
+  n_side: 4                   # grid: n_side x n_side positions P00, P01, ... (row by row from the south-west)
+  spacing_km: 0.6             # grid spacing
+  positions_file: ""          # layout: file -> CSV with columns name, dx_km, dy_km (offsets from latitude/longitude)
+  edge_positions:             # positions outside the plant grid, as [dx_km, dy_km]
+    POC: [-1.2, 0.0]          # point of connection to the electricity grid (buy and sell)
+    RE:  [ 1.2, 0.0]          # renewable park
+  detour_factor: 1.5          # actual route length / straight-line distance
+  agents:                     # agent -> position
+    biogas:       P00
+    central_heat: P01
+    electrolysis: P05
+    storage:      P06
+    methanation:  P09
+    meoh:         P10
+    renewables:   RE
+
 # docs: https://gls-greenbubble.readthedocs.io/en/latest/configuration.html#config-targets
 targets:
   driver:           demand        # demand | price

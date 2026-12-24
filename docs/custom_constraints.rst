@@ -82,6 +82,15 @@ Summary
      - Operating modes of one reactor share its capacity, paid once.
      - dispatch (per snapshot) + capacity
      - ``shared_capacity`` (``config.yaml``)
+   * - ``add_bidirectional_sync``
+     - A pipe has one capacity in both flow directions.
+     - capacity
+     - automatic, for site network pipes
+   * - ``add_corridor_build_binaries``
+     - A pipe is used only if built; building it costs a fixed amount per
+       km (step 1 of the two-step network design, MILP).
+     - capacity (binary)
+     - site network ``fixed_cost_per_km``
 
 ---
 
@@ -277,6 +286,43 @@ includes its share of the reactor. This changes reporting only.
 
 **Config.** ``shared_capacity`` in ``config.yaml``
 (:ref:`config-shared-capacity`). ``shared_capacity: {}`` switches it off.
+
+---
+
+.. _cc-site-pipes:
+
+Site network pipes
+------------------
+
+**Functions:** ``add_bidirectional_sync`` and ``add_corridor_build_binaries``
+(``scripts/site_networks.py``)
+
+Each pipe of a site network (H2, CO2, heat) is a forward link and a
+``-reversed`` link, as in PyPSA-Eur, so that losses and pumping apply in
+the direction of flow.
+
+**Rule 1, one capacity** (``pipe__bidirectional_sync``), one row per pipe:
+
+.. math::
+
+   P_{\mathrm{reversed}} = P_{\mathrm{forward}}
+
+The reversed link carries no capital cost.
+
+**Rule 2, build decision** (``pipe__build_if_used``), step 1 only. A binary
+:math:`b` per pipe with a fixed cost :math:`F` per km:
+
+.. math::
+
+   P_{\mathrm{forward}} \le M \, b, \qquad
+   \text{objective} \mathrel{+}= F \, L \, b
+
+:math:`M` is an upper bound on the pipe capacity and :math:`L` the route
+length. Step 1 is a MILP that chooses the corridors. Step 2 removes the
+pipes not built and solves the LP with the cost per MW per km only, so
+duals are available.
+
+**Rolling horizon.** Neither rule: capacities are fixed.
 
 ---
 
