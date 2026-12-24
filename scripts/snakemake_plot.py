@@ -98,4 +98,14 @@ run_plot_and_export(
     networks_dict           = networks_dict,
 )
 
+# Site map of the internal networks (one panel per carrier)
+if (c.site or {}).get("networks"):
+    from scripts.site_layout import agent_positions, build_layout
+    from scripts.site_plot import plot_site
+    _layout = build_layout(c.site, c.latitude, c.longitude)
+    _stem = Path(snakemake.input.network).name.removesuffix("_OPT.nc")
+    _path = plot_site(n, _layout, agent_positions(c.site, _layout), Path(plot_folder) / f"{_stem}_site_networks.png")
+    if _path:
+        print(f"[plot] site networks: {_path}")
+
 Path(snakemake.output.done).touch()
